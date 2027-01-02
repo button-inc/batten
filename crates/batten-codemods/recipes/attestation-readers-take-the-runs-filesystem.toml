@@ -1,0 +1,44 @@
+requires = "^1.28"
+summary = "The disk readers of attestation.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/attestation.rs",
+]
+bases = [
+  { under = "crates/batten/src/attestation.rs", base = "" },
+  { under = "", base = "attestation::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}find",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}find",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "unzip",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}find",
+  ] },
+]
+fixtures = [
+  { before = """
+fn find(root: &Path) {
+    let s = "find(root)";
+    find(root);
+    other::find(root);
+}
+""", after = """
+fn find(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "find(root)";
+    find(files, root);
+    other::find(root);
+}
+""" },
+]

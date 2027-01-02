@@ -35,9 +35,9 @@
 # that owes the missing tier, changing no exit code. Spelling one as the other is
 # the laundering the runner exists to refuse, and it was written on this branch.
 #
-#MUTANT-SUITE crates/batten/tests/it/hk_plan.rs
+#MUTANT-SUITE policy:policy/hk-plan-required.rego
 #MUTANT-OWNER CLOUD-845|the tier this module names drives `input.tree.plan` and never installs the module, so no case in it can turn red under a mutation of the predicate
-#MUTANT plan-unacquired-silenced|s@^\tnot acquired\[id\]$@\tfalse@|the_boundary_acquires_a_plan_the_module_can_read
+#MUTANT plan-unacquired-silenced|s@^\tnot acquired\[id\]$@\tfalse@|test_a_declared_plan_that_could_not_be_acquired_is_refused
 
 # METADATA
 # description: |
@@ -70,7 +70,7 @@ rules contains "plan read missing"
 # the id would make `plan-unacquired` unwritable: the id nobody could acquire is
 # exactly the id the refusal has to name.
 declared := plan if {
-	plan := input.tree.plan
+	plan = input.tree.plan
 	is_object(plan)
 }
 
@@ -113,7 +113,7 @@ violation contains {
 # A required step the plan does not include: either absent from it entirely, or
 # present with a status that is not inclusion.
 missing_in(id) := names if {
-	plan := acquired[id]
+	plan = acquired[id]
 	names := {name |
 		some name in plan.required
 		not included(plan, name)

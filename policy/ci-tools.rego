@@ -81,7 +81,7 @@ policy_path := "batten.toml"
 rules contains "tool pin wrong"
 
 manifest_lines := lines if {
-	lines := input.tree.lines[manifest_path]
+	lines = input.tree.lines[manifest_path]
 }
 
 workflow_paths contains path if {
@@ -258,7 +258,7 @@ both_auto_installs_bound(path) if {
 spawned contains tool if {
 	some line in input.tree.lines[policy_path]
 	some hit in regex.find_n(data.batten.patterns["mise-exec-spawn"], line, -1)
-	tool := split(hit, " ")[count(split(hit, " ")) - 1]
+	tool = split(hit, " ")[count(split(hit, " ")) - 1]
 	tool in owned
 }
 
@@ -461,10 +461,10 @@ test_a_manifest_declaring_no_tools_is_could_not_look if {
 	v.verdict == "tool list empty"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/ci_tools.rs
-#MUTANT unknown-tool-name-passes|s@^\tnot row.tool in declared$@\tfalse@|a_name_no_tools_entry_declares_is_refused
-#MUTANT pr-workflow-may-omit-install-args|s@^\tlist_count(path) != action_uses(path)$@\tfalse@|a_pull_request_workflow_with_no_list_is_refused
-#MUTANT pr-workflow-list-may-be-nonbinding|s@^\tnot both_auto_installs_bound(path)$@\tfalse@|a_list_without_the_auto_install_variables_is_refused
-#MUTANT dispatched-workflow-list-may-be-nonbinding|s@^\tlist_count(path) > 0$@\tfalse@|a_dispatched_workflow_with_a_decorative_list_is_refused
-#MUTANT bound-workflow-out-of-scope|s@^listed_workflow := union({pr_workflow, bound_workflow})$@listed_workflow := pr_workflow@|a_workflow_binding_auto_install_lists_every_use
-#MUTANT spawned-tool-need-not-be-installed|s@^\tnot tool in installed_basenames$@\tfalse@|a_spawned_tool_the_list_omits_is_refused
+#MUTANT-SUITE policy:policy/ci-tools.rego
+#MUTANT unknown-tool-name-passes|s@^\tnot row.tool in declared$@\tfalse@|test_a_name_no_tools_entry_declares_is_refused
+#MUTANT pr-workflow-may-omit-install-args|s@^\tlist_count(path) != action_uses(path)$@\tfalse@|test_a_pull_request_workflow_with_no_list_is_refused
+#MUTANT pr-workflow-list-may-be-nonbinding|s@^\tnot both_auto_installs_bound(path)$@\tfalse@|test_a_list_without_the_auto_install_variables_is_refused
+#MUTANT dispatched-workflow-list-may-be-nonbinding|s@^\tlist_count(path) > 0$@\tfalse@|test_a_dispatched_workflow_with_a_decorative_list_is_refused
+#MUTANT bound-workflow-out-of-scope|s@^listed_workflow := union({pr_workflow, bound_workflow})$@listed_workflow := pr_workflow@|test_a_bound_workflow_off_the_pull_request_path_lists_every_use
+#MUTANT spawned-tool-need-not-be-installed|s@^\tnot tool in installed_basenames$@\tfalse@|test_a_spawned_tool_the_list_omits_is_refused

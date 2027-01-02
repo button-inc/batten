@@ -136,8 +136,7 @@ fn consumer(name: &str, declared: u32) -> (PathBuf, PathBuf) {
             "name: ci\non: push\njobs:\n  bats:\n    runs-on: ubuntu-latest\n    timeout-minutes: {declared} # budget: p95=40s x3 measured=2026-08-01\n"
         ),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the reads"]);
+    crate::common::commit_all(&dir, "declare the reads");
     (dir, scratch(&format!("timeout-drift-{name}-forge")))
 }
 
@@ -194,12 +193,12 @@ fn matrix(n: u32, seconds: u32) -> Vec<String> {
 
 /// `batten <args>` in `dir` against the fixture forge.
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -248,7 +247,7 @@ fn the_job_durations_are_the_producers_subtraction() {
     forge_answers(&forge, &matrix(5, 120));
     produce(&dir, &forge);
     let branch = git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
-    let jobs = std::fs::read_to_string(batten::recorder::record_path(
+    let jobs = batten::fsio::stream::source_text(batten::recorder::record_path(
         &dir.join(".git"),
         "drift-jobs",
         &branch,
@@ -266,7 +265,7 @@ fn the_job_durations_are_the_producers_subtraction() {
         "{jobs}"
     );
     assert!(!jobs.contains("example.invalid"), "rule 4: {jobs}");
-    let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
+    let asked = batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default();
     assert!(
         asked.contains(&format!(
             "repos/{REPO}/actions/workflows/7/runs?page=1&status=success&per_page=25"

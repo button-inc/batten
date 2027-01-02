@@ -1,0 +1,13 @@
+requires = "^1.26"
+summary = "a case that keeps batten running and signals or watches it starts the built binary, not the in-process door, which refuses a live child"
+edition = "2024"
+roots = ["crates/batten/tests/"]
+steps = [
+  { primitive = "redirect-spawned-root", root = "batten", to = "crate::common::spawned_batten", mark = "PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs" },
+]
+fixtures = [
+  { before = "fn killed(dir: &Path) {\n    let mut first = common::batten();\n    first.args([\"land\"]).current_dir(dir);\n    let mut child = first.spawn().expect(\"spawn\");\n    child.kill().expect(\"kill\");\n}\n", after = "fn killed(dir: &Path) {\n    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs\n    let mut first = crate::common::spawned_batten();\n    first.args([\"land\"]).current_dir(dir);\n    let mut child = first.spawn().expect(\"spawn\");\n    child.kill().expect(\"kill\");\n}\n" },
+  { before = "fn watched(dir: &Path) {\n    let mut child = batten()\n        .current_dir(dir)\n        .spawn()\n        .expect(\"spawn\");\n    child.wait().expect(\"wait\");\n}\n", after = "fn watched(dir: &Path) {\n    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs\n    let mut child = crate::common::spawned_batten()\n        .current_dir(dir)\n        .spawn()\n        .expect(\"spawn\");\n    child.wait().expect(\"wait\");\n}\n" },
+  { before = "fn poll() {\n    let poll = || {\n        common::batten().args([\"land\"]).spawn().expect(\"spawn\")\n    };\n    poll();\n}\n", after = "fn poll() {\n    // PROCESS-BOUNDARY: the live child is the subject: it is signalled, or watched while it runs\n    let poll = || {\n        crate::common::spawned_batten().args([\"land\"]).spawn().expect(\"spawn\")\n    };\n    poll();\n}\n" },
+  { before = "fn run(dir: &Path) {\n    let said = \"batten().spawn()\";\n    batten().current_dir(dir).output().expect(said);\n    // PROCESS-BOUNDARY: a kill\n    let mut child = batten().spawn().expect(\"spawn\");\n    child.kill().expect(\"kill\");\n    batten_as(dir).spawn().expect(\"spawn\");\n    let task = reactor::spawn(batten());\n}\n", after = "fn run(dir: &Path) {\n    let said = \"batten().spawn()\";\n    batten().current_dir(dir).output().expect(said);\n    // PROCESS-BOUNDARY: a kill\n    let mut child = batten().spawn().expect(\"spawn\");\n    child.kill().expect(\"kill\");\n    batten_as(dir).spawn().expect(\"spawn\");\n    let task = reactor::spawn(batten());\n}\n" },
+]

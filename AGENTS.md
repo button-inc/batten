@@ -8,9 +8,8 @@ discipline it exists to enforce. This file holds only what binds **every turn**.
 ## Authoritative specs — link, never restate
 
 Three internal specs are the source of truth; never re-type what they own. Where
-they disagree the spec wins — fix the pointer, don't fork the content. They are
-cited by title, not link: an outside reader cannot open one and a dead URL is
-worse than a name.
+they disagree the spec wins — fix the pointer, don't fork the content. Cite them
+by title, never by link.
 
 - **Batten CLI — the Button house style** — command surface/verbs (§2), effect
   model + read-only allowlist (§5), output/exit contract (§6–§7), config and
@@ -55,9 +54,11 @@ command in your container** (CLOUD-2117); a mechanism awaited over the instance 
 hand; your landed work spared. Can do it, do it; can't, file it.
 
 **An override ask is ONE yes/no on the override, never a menu of routes**
-(CLOUD-680). It carries the refusing gate and its verdict string, what the gate
+(CLOUD-680), via the question tool, never chat (only it reaches
+`.batten/asked.jsonl`), one per refused subject (CLOUD-3032). It carries the refusing gate and its verdict string, what the gate
 asserts in a sentence, why the refusal should not stand here, the cost if you are
-wrong, and any part of the refusal you caused — then asks whether to override. A
+wrong, and any part of the refusal you caused — then asks whether to override,
+naming the rule, verdict and path in backticks, its yes option labelled `Admit`. A
 route reaching the same outcome with less of the gate applied is never offered as
 an option: it is either the honest answer or it is laundering.
 
@@ -97,13 +98,12 @@ is another row's — move it BACK to Backlog with a comment, never a note inside
 ## Workflow contract: verify locally, then land
 
 **Three costs, only one free.** Local execution — bash, a build, the whole
-test suite — costs nothing, which is what makes verifying exhaustively before CI
-discipline and not indulgence. A CI run costs real minutes, and **a token-consuming
-model call is metered in the same category, a subagent spawn above all**: bound and
-checkpoint a fan-out before you spend it (`mem:workflow/agent-fanout`). CI confirms
-what you proved, never where you discover a free-to-catch failure; it runs the same
-`mise` tasks you do, so one it runs that you can't is a bug. (The toolchain _does_
-run in the web sandbox — read `mem:github-access` before doubting.)
+suite — costs nothing, so verifying exhaustively before CI is discipline. A CI run
+costs real minutes, and **a token-consuming model call is metered in the same
+category, a subagent spawn above all**: bound and checkpoint a fan-out before you
+spend it (`mem:workflow/agent-fanout`). CI confirms what you proved, never
+discovers a free-to-catch failure; it runs the same `mise` tasks you do, so one
+it runs that you can't is a bug (`mem:github-access`).
 
 1. **PRs start as drafts** (`gh pr create --draft`); CI does not run on one, so
    iteration is free. **PUSH THE IMPERFECT DRAFT, don't sit on a green tree** — a
@@ -111,10 +111,9 @@ run in the web sandbox — read `mem:github-access` before doubting.)
    `land` won't ready what your own gates refuse. Push early, fix after.
 2. **`mise run land`, backgrounded — the one step after pushing.** Each lap runs
    `verify` (mirrors CI, runs `linear-check`, refuses a branch stale on
-   `origin/main`), so neither is a prior step; a standalone `verify` iterates a
-   draft (CLOUD-2240). `land` readies after its push — a ready by hand buys only
-   draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
-   it stops on a conflict, a failed `verify`, red CI or a spent lap budget. **When
+   `origin/main`), so neither is a prior step. `land` readies after
+   its push — a ready by hand buys only draft-era skips. No wall clock, only counts, never the PR webhook;
+   it stops on a conflict, a failed `verify` or red CI, never on a lap count. **When
    a stop says run it again, run it again.**
 3. **Never re-run CI on an already-tested SHA.** Fast-forward means `main` takes
    the PR's exact, already-passed commits. Don't add push-to-`main` triggers.
@@ -123,8 +122,7 @@ run in the web sandbox — read `mem:github-access` before doubting.)
 judgement.** Run the lifecycle tasks as written, never wrapped in bespoke retry or
 pre-check logic; `main` advancing under your branch is this loop working, not a race
 to engineer around. No heartbeats to babysit a PR — `send_later`, Routines, timers
-and `subscribe_pr_activity` are denied by rule: a webhook's silence is not success,
-so its absence is design, not a gap. Fetch CI on demand, and never reflexively push
+and `subscribe_pr_activity` are denied by rule: Fetch CI on demand, and never reflexively push
 to green — a red run means verify was skipped.
 
 ## Background the slow path; never block the foreground
@@ -132,18 +130,15 @@ to green — a red run means verify was skipped.
 **EVERY `mise` call is backgrounded** (`run_in_background`), **and so is anything
 else past ~2 minutes**. Gated — `sleep` is blocked, `task run blocked` the rest, and
 a foreground command is _killed_ at ~2 min. **No fast list, `alive` included.**
-**The exit notification IS the wake-up; waiting for it costs nothing.** A
-backgrounded task re-invokes you when it exits (measured 523/524, failures
-included), so the turn in between is the _designed_ state, not one to fill —
-**"idle" means a turn with NOTHING backgrounded**, and it is committed-and-pushed,
-never activity, that survives a reclaim. Manufacturing your own wake-ups with a
-backgrounded `sleep N; tail log` duplicates it (490 in a session, 2 mattered); **A LOOP IS NO EXEMPTION** (CLOUD-1337) — EVERY sleep is refused, either posture. Live task? `mise run alive`.
+**A lap judges its own frozen worktree, never the checkout** — keep editing and building while it runs (`mem:workflow/landing-loop`). **A running command never ends a turn** (CLOUD-3031): end one only to answer the
+operator or when no startable work remains; its exit notice never resumes a stopped agent. **"idle" is NOTHING backgrounded**; only
+committed-and-pushed survives a reclaim. Live task? `mise run alive`.
 
 **Two habits defeat this silently, both failing green:** piping a `mise run` into a
 pager (the status becomes the pager's) or detaching it with `nohup`/`&` (the
 wake-up is lost). Put `run_in_background` on the long command, never a launcher, and
 **never redirect it** — the harness captures where the HUMAN watches, so `>log
-2>&1` writes where nobody reads. `verdict-not-discarded`, `background-redirect`.
+2>&1` writes where nobody reads.
 **Never** foreground-`sleep`, busy-poll, or idle "to watch" — background it, act on
 its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`**.
 
@@ -154,11 +149,16 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    one must return zero hits. Consumer facts live in its own `batten.toml`.
 2. **Rules ship with their mechanism, which never retires the judgement.** A rule
    without a runnable gate is half a change. **A green gate says "nothing it can
-   SEE is wrong", never "nothing is wrong"** — reason until you can say why no
-   case escapes it, which `mutate` SHOWS and a surviving mutant refutes; an
-   escape found later is owed to the gate, not to a note.
+   SEE is wrong", never "nothing is wrong"**: say why no case escapes, which
+   mutation SHOWS and a surviving mutant refutes; escapes are owed the gate.
+   **Mutation is cargo-mutants**; a `#MUTANT` row is for non-Rust sources only.
+   **Testing trophy**: the library called in-process over a fixture, the binary
+   only at the process boundary, one fast case per behaviour; **every external
+   boundary a typed in-memory fake with ONE `// CONTRACT:` case**; a slow or red
+   case is fixed by its fixture, never by timing real setup (`rules/rust.md`
+   seam table).
 3. **Gates decide, never estimate** — a command and an exit code over an object,
-   never a model verdict. _(house-style §5.)_
+   never the gated model's verdict. _(house-style §5; `mem:doctrine/model-verdict`.)_
 4. **Output is a pointer, never the payload** — a count, `path:line`, or boolean,
    never the content. _(house-style §6.)_
 5. **Exit codes and output follow one contract** — byte-stable, `0/1/2/3`, no

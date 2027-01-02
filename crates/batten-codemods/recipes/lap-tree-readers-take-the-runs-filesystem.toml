@@ -1,0 +1,106 @@
+requires = "^1.28"
+summary = "The disk readers of lap_tree.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lap_tree.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/land.rs",
+  "crates/batten/tests/it/land_lap.rs",
+  "crates/batten/tests/it/prune_watch.rs",
+]
+bases = [
+  { under = "crates/batten/src/lap_tree.rs", base = "" },
+  { under = "", base = "lap_tree::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::lap_tree::provision",
+    "crate::lap_tree::keyed_branch",
+    "crate::lap_tree::provision",
+    "crate::lap_tree::record_key",
+    "crate::lap_tree::staged",
+    "lap_tree::keyed_branch",
+    "lap_tree::lap_branch",
+    "lap_tree::provision",
+    "{base}keyed_branch",
+    "{base}lap_branch",
+    "{base}provision",
+    "{base}provision_detached",
+    "{base}record_key",
+    "{base}staged",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::lap_tree::provision",
+    "crate::lap_tree::keyed_branch",
+    "crate::lap_tree::provision",
+    "crate::lap_tree::record_key",
+    "crate::lap_tree::staged",
+    "lap_tree::keyed_branch",
+    "lap_tree::lap_branch",
+    "lap_tree::provision",
+    "{base}keyed_branch",
+    "{base}lap_branch",
+    "{base}provision",
+    "{base}provision_detached",
+    "{base}record_key",
+    "{base}staged",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "carry",
+    "land_branch",
+    "provision_the_lap",
+    "run_graph_staged",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}provision_detached",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_dir_all",
+    "std::fs::remove_dir_all",
+  ], to = "files.remove_dir_all", within = [
+    "{base}provision_detached",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}lap_branch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::rename",
+    "std::fs::rename",
+  ], to = "files.rename", within = [
+    "{base}provision_detached",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}provision_detached",
+    "{base}staged",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn keyed_branch(root: &Path) {
+    let s = "keyed_branch(root)";
+    keyed_branch(root);
+    other::keyed_branch(root);
+}
+""", after = """
+fn keyed_branch(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "keyed_branch(root)";
+    keyed_branch(files, root);
+    other::keyed_branch(root);
+}
+""" },
+]

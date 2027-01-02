@@ -1,0 +1,96 @@
+requires = "^1.22"
+summary = "The override store is found under the run's environment: its directory, record paths, issue, spend, listings and chain walks take `env` and hand it to git and to each other, `admitted` and `admitted_path` pairing it with `files` under the argument limit (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/admission.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "store_dir",
+    "super::store_dir",
+    "record_path",
+    "super::record_path",
+    "issue",
+    "super::issue",
+    "consume",
+    "super::consume",
+    "stored",
+    "super::stored",
+    "holds_any",
+    "super::holds_any",
+    "load",
+    "super::load",
+    "issued_at",
+    "super::issued_at",
+    "store",
+    "super::store",
+    "chain_head",
+    "super::chain_head",
+    "admitted",
+    "super::admitted",
+    "admitted_path",
+    "super::admitted_path",
+    "chain_terminates",
+    "super::chain_terminates",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+    "crate::git::messages_reachable_from",
+    "store_dir",
+    "record_path",
+    "stored",
+    "load",
+    "store",
+    "chain_terminates",
+    "admitted_path",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "store_dir",
+    "record_path",
+    "issue",
+    "consume",
+    "stored",
+    "holds_any",
+    "load",
+    "issued_at",
+    "store",
+    "chain_head",
+    "admitted",
+    "admitted_path",
+    "chain_terminates",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "admitted",
+    "super::admitted",
+    "admitted_path",
+    "super::admitted_path",
+  ], pair = [
+    "env",
+    "files",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn store_dir(repo_root: &Path) -> Result<PathBuf> {
+    let note = "crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), repo_root)";
+    Ok(crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), repo_root))
+}
+pub fn record_path(repo_root: &Path, admission: &str) -> Result<PathBuf> {
+    Ok(store_dir(repo_root)?.join(admission))
+}
+fn elsewhere(repo_root: &Path) -> PathBuf {
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), repo_root)
+}
+"""
+after = """
+pub fn store_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
+    let note = "crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), repo_root)";
+    Ok(crate::git::state_checkout(env, repo_root))
+}
+pub fn record_path(env: &batten_ambient::host::HostEnv, repo_root: &Path, admission: &str) -> Result<PathBuf> {
+    Ok(store_dir(env, repo_root)?.join(admission))
+}
+fn elsewhere(repo_root: &Path) -> PathBuf {
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), repo_root)
+}
+"""

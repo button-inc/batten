@@ -1,0 +1,137 @@
+requires = "^1.18"
+summary = "a call's program reach is its own (CLOUD-2904 AU30): every reader of a call's reach asks the memo its envelope carries, keyed by the command it walked, so no process slot keyed by a global scope epoch serves one call's reach to another call over another filesystem"
+edition = "2024"
+roots = ["crates/batten/src"]
+steps = [
+  { primitive = "add-struct-field", ty = "Envelope", after = "mediated", field = "reach", value = "crate::hook::ReachMemo::default()" },
+  { primitive = "redirect-calls", from = [
+    "program_reach",
+  ], to = "envelope.reach.of", within = [
+    "permission_subject",
+    "call_document_wanting",
+    "tasks_started",
+    "pushes_git",
+    "destructive_reset_target",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "task_programs",
+    "command_programs",
+    "hook::command_programs",
+    "crate::hook::task_programs",
+  ], param = "memo: &ReachMemo", arg = "&envelope.reach", test_arg = "&crate::hook::ReachMemo::default()" },
+  { primitive = "redirect-calls", from = [
+    "program_reach",
+  ], to = "memo.of", within = [
+    "task_programs",
+    "command_programs",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn decode(command: String) -> Envelope {
+    let note = "mediated: None,"; // a decoy in a string
+    Envelope {
+        command,
+        mediated: None,
+    }
+}
+
+fn spread() -> Envelope {
+    Envelope {
+        command: String::new(),
+        ..decode(String::new())
+    }
+}
+
+fn other() -> Mediation {
+    Mediation {
+        mediated: None,
+    }
+}
+
+fn program_reach(files: &dyn Files, command: &str) -> Arc<Vec<Value>> {
+    walk(files, command)
+}
+
+fn pushes_git(files: &dyn Files, envelope: &Envelope) -> bool {
+    // program_reach(files, &envelope.command) in a comment
+    let note = "program_reach(files, &envelope.command)";
+    program_reach(files, &envelope.command).iter().any(is_push)
+}
+
+fn command_programs(files: &dyn Files, command: &str) -> Vec<String> {
+    program_reach(files, command).iter().map(name).collect()
+}
+
+fn programs_fact(files: &dyn Files, envelope: &Envelope) -> Vec<String> {
+    command_programs(files, &envelope.command)
+}
+
+fn unrelated(files: &dyn Files) -> Arc<Vec<Value>> {
+    program_reach(files, "ls")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names() {
+        let names = super::command_programs(&Disk, "ls");
+        let reach = super::program_reach(&Disk, "ls");
+    }
+}
+"""
+after = """
+fn decode(command: String) -> Envelope {
+    let note = "mediated: None,"; // a decoy in a string
+    Envelope {
+        command,
+        mediated: None,
+        reach: crate::hook::ReachMemo::default(),
+    }
+}
+
+fn spread() -> Envelope {
+    Envelope {
+        command: String::new(),
+        ..decode(String::new())
+    }
+}
+
+fn other() -> Mediation {
+    Mediation {
+        mediated: None,
+    }
+}
+
+fn program_reach(files: &dyn Files, command: &str) -> Arc<Vec<Value>> {
+    walk(files, command)
+}
+
+fn pushes_git(files: &dyn Files, envelope: &Envelope) -> bool {
+    // program_reach(files, &envelope.command) in a comment
+    let note = "program_reach(files, &envelope.command)";
+    envelope.reach.of(files, &envelope.command).iter().any(is_push)
+}
+
+fn command_programs(memo: &ReachMemo, files: &dyn Files, command: &str) -> Vec<String> {
+    memo.of(files, command).iter().map(name).collect()
+}
+
+fn programs_fact(files: &dyn Files, envelope: &Envelope) -> Vec<String> {
+    command_programs(&envelope.reach, files, &envelope.command)
+}
+
+fn unrelated(files: &dyn Files) -> Arc<Vec<Value>> {
+    program_reach(files, "ls")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names() {
+        let names = super::command_programs(&crate::hook::ReachMemo::default(), &Disk, "ls");
+        let reach = super::program_reach(&Disk, "ls");
+    }
+}
+"""

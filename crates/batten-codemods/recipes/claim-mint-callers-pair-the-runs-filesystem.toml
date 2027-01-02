@@ -1,0 +1,21 @@
+requires = "^1.9"
+summary = "Callers of `claim::mint` pass the run's filesystem paired with the receipts directory (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/receipt.rs",
+  "crates/batten/tests",
+]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "claim::mint",
+    "crate::claim::mint",
+    "batten::claim::mint",
+  ], pair = [
+    "files",
+    "receipts",
+  ], at = [
+    0,
+    1,
+  ] },
+]

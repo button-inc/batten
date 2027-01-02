@@ -173,6 +173,6 @@ test_could_not_look_does_not_fault if {
 	count(violation) == 0 with input as {"tree": {"tool-verdict": null}}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/tool_verdict_facts.rs
-#MUTANT unclean-verdict-unread|s@^\tcount(refused) > 0$@\tfalse@|the_shipped_module_refuses_a_recorded_error
-#MUTANT nonzero-exit-unread|s@^\tvalue != clean_exit$@\tfalse@|a_validator_that_exits_nonzero_is_recorded_and_refused
+#MUTANT-SUITE policy:policy/validator-verdict-clean.rego
+#MUTANT unclean-verdict-unread|s@^\tcount(refused) > 0$@\tfalse@|test_a_clean_record_is_clean
+#MUTANT nonzero-exit-unread|s@^\tvalue != clean_exit$@\tfalse@|test_a_non_clean_status_alone_is_refused

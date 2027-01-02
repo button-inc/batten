@@ -59,12 +59,11 @@
 
 use crate::common;
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{at_root, git_in, init_repo, scratch, write};
-use serde_json::{Value, json};
+use batten_facts::json::{Value, json};
+use common::{init_repo, scratch, write};
 
 /// The repository a case names — deliberately not this one.
 const REPO: &str = "acme/widgets";
@@ -97,8 +96,11 @@ const VOCABULARY: [&str; 8] = [
 
 /// The committed `batten.toml`, parsed.
 fn committed() -> toml::Value {
-    toml::from_str(&std::fs::read_to_string(at_root("batten.toml")).expect("the config"))
-        .expect("batten.toml parses")
+    toml::from_str(
+        &batten::fsio::stream::source_text(common::committed_config_file("sonar_gate"))
+            .expect("the config"),
+    )
+    .expect("batten.toml parses")
 }
 
 /// The rows of one array-of-tables whose `key` is one of `ids`.
@@ -152,8 +154,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(&format!("sonar-gate-{name}"));
     write(&dir, "batten.toml", &config());
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "enable the preset"]);
+    crate::common::commit_all(&dir, "enable the preset");
     let forge = scratch(&format!("sonar-gate-{name}-forge"));
     (dir, forge)
 }
@@ -169,7 +170,7 @@ fn respond(forge: &Path, n: u32, status: u16, body: &str) {
 
 /// What the fixture recorded about the requests that went out.
 fn requests(forge: &Path) -> String {
-    std::fs::read_to_string(forge.join("args")).unwrap_or_default()
+    batten::fsio::stream::source_text(forge.join("args")).unwrap_or_default()
 }
 
 /// The task's declared block, parsed.
@@ -225,12 +226,12 @@ fn split(line: &str) -> Vec<String> {
 
 /// One step, run as the task runs it, against the fixture forge.
 fn step(dir: &Path, forge: &Path, argv: &[String]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(argv)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -261,16 +262,20 @@ fn run(
     completed: Option<&str>,
     id: Option<u64>,
 ) -> Value {
-    json!({
+    let mut run = json!({
         "status": status,
         "conclusion": conclusion,
         "name": name,
         "started_at": started,
         "completed_at": completed,
-        "id": id,
         "details_url": "https://sonar.example/dashboard?pullRequest=1",
         "output": {"summary": "THE ANALYSIS BODY"},
-    })
+    });
+    // An id is a number or it is not there: the endpoint never answers null.
+    if let Some(id) = id {
+        run["id"] = json!(id);
+    }
+    run
 }
 
 /// A completed run of the analyzer, stamped.
@@ -636,7 +641,7 @@ fn tsv(runs: &[Value]) -> String {
 /// name that may be absent — the exact invocation the retired body made.
 fn engine_word(runs: &[Value]) -> String {
     let answered = common::task_env("CI_ANSWERED_CONCLUSIONS");
-    let mut child = common::batten()
+    let output = common::batten()
         .args([
             "checks",
             "green",
@@ -651,16 +656,9 @@ fn engine_word(runs: &[Value]) -> String {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("the compiled binary runs");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(tsv(runs).as_bytes())
-        .expect("the reading reaches the child");
-    let output = child.wait_with_output().expect("the child answers");
-    let document: Value = serde_json::from_slice(&output.stdout).expect("a JSON verdict");
+        .output_with_stdin(&tsv(runs))
+        .expect("the child answers");
+    let document: Value = batten_facts::json::from_slice(&output.stdout).expect("a JSON verdict");
     document["verdict"]
         .as_str()
         .expect("a verdict word")
@@ -837,10 +835,7 @@ fn a_row_torn_mid_json_is_partial() {
     // `check read partial`, and no page budget clears it: the class a reader
     // reaches from the refusal names the torn row and routes to the writer that
     // tore it, not only to the query row's budget.
-    let explained = common::batten()
-        .args(["policy", "explain", "check read partial"])
-        .current_dir(&dir)
-        .output()
+    let explained = crate::common::run_in_output(&dir, ["policy", "explain", "check read partial"])
         .expect("the compiled binary runs");
     assert_eq!(explained.status.code(), Some(0), "{}", said(&explained));
     let class = String::from_utf8_lossy(&explained.stdout);
@@ -854,19 +849,12 @@ fn a_row_torn_mid_json_is_partial() {
 /// Write the `check-runs` record through `batten record named`, which stores its
 /// stdin verbatim — the one writer that can hand the preset a torn record.
 fn record_by_hand(dir: &Path, body: &str) {
-    let mut writer = common::batten()
+    let written = common::batten()
         .args(["record", "named", FAMILY])
         .current_dir(dir)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("the compiled binary runs");
-    writer
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(body.as_bytes())
-        .expect("the torn record reaches the child");
-    assert_eq!(writer.wait().expect("the writer answers").code(), Some(0));
+        .output_with_stdin(body)
+        .expect("the writer answers");
+    assert_eq!(written.status.code(), Some(0));
 }
 
 /// The gate's decision step over whatever is recorded is `check read partial` at 2.

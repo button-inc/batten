@@ -1,0 +1,41 @@
+requires = "^1.22"
+summary = "The suppression-marker scan walks the tree under the environment it is handed: `markers::find` takes `env` and hands it to git; every caller (cases only) hands a default one (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/markers.rs", "crates/batten/tests/it/primitives.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "find",
+    "batten::markers::find",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::tree_files_in",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "find",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn find(files: &dyn Files, root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
+    let note = "find(files, root, markers)";
+    for path in crate::git::tree_files_in(&batten_ambient::host::current().unwrap_or_default(), files, root)? {}
+    Ok(Vec::new())
+}
+fn elsewhere(files: &dyn Files, root: &Path) {
+    let _ = crate::git::tree_files_in(&batten_ambient::host::current().unwrap_or_default(), files, root);
+    let _ = find(files, root, &[]);
+}
+"""
+after = """
+pub fn find(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
+    let note = "find(files, root, markers)";
+    for path in crate::git::tree_files_in(env, files, root)? {}
+    Ok(Vec::new())
+}
+fn elsewhere(files: &dyn Files, root: &Path) {
+    let _ = crate::git::tree_files_in(&batten_ambient::host::current().unwrap_or_default(), files, root);
+    let _ = find(&batten_ambient::host::HostEnv::default(), files, root, &[]);
+}
+"""

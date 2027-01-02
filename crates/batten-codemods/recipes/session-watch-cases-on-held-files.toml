@@ -1,0 +1,9 @@
+requires = "^1.16"
+summary = "Session-watch cases keep their reduction cache on a fresh in-memory filesystem (AU31): every `Cache::new` in the module's cases becomes `held_cache`, which hands the cache one"
+edition = "2024"
+roots = ["crates/batten/src/session_watch.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "Cache::new",
+  ], to = "held_cache" },
+]

@@ -1,0 +1,77 @@
+requires = "^1.28"
+summary = "The disk readers of tokens.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/tokens.rs",
+]
+bases = [
+  { under = "crates/batten/src/tokens.rs", base = "" },
+  { under = "", base = "tokens::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "tokens::render",
+    "{base}collect",
+    "{base}materialize",
+    "{base}method",
+    "{base}render",
+    "{base}workloads",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "tokens::render",
+    "{base}collect",
+    "{base}materialize",
+    "{base}method",
+    "{base}render",
+    "{base}workloads",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "measure",
+    "run_bench",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}materialize",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}method",
+    "{base}workloads",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::copy",
+    "std::fs::copy",
+  ], to = "files.copy", within = [
+    "{base}materialize",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}collect",
+    "{base}materialize",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn collect(root: &Path) {
+    let s = "collect(root)";
+    collect(root);
+    other::collect(root);
+}
+""", after = """
+fn collect(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "collect(root)";
+    collect(files, root);
+    other::collect(root);
+}
+""" },
+]

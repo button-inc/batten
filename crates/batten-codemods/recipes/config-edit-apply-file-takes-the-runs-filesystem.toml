@@ -1,0 +1,15 @@
+requires = "^1.16"
+summary = "`config_edit::apply_file` reads and replaces through the run's filesystem (AU31); its callers pass the one they hold"
+edition = "2024"
+roots = [
+  "crates/batten-base/src/config_edit.rs",
+  "crates/batten/src/preset.rs",
+  "crates/batten/tests/it/config_edit.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "apply_file",
+    "config_edit::apply_file",
+    "crate::config_edit::apply_file",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&files" },
+]

@@ -90,10 +90,11 @@ fn asking(name: &str) -> PathBuf {
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
-        "{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"s1\",\"tool_name\":\"Bash\",\
-         \"tool_input\":{{\"command\":{encoded}}}}}"
+        "{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"{session}\",\"tool_name\":\"Bash\",\
+         \"tool_input\":{{\"command\":{encoded}}}}}",
+        session = common::session_id("s1")
     )
 }
 
@@ -105,8 +106,8 @@ fn an_ask_carries_the_full_arm_on_every_firing() {
     for _ in 0..2 {
         let (code, body, cause) = adjudicate(&dir, "claude-code", ASKED);
         assert_eq!(code, Some(0), "{cause}");
-        let json: serde_json::Value =
-            serde_json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
+        let json: batten_facts::json::Value =
+            batten_facts::json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
         let rendered = json["hookSpecificOutput"]["permissionDecisionReason"]
             .as_str()
             .expect("an escalation carries what is being asked");
@@ -144,8 +145,8 @@ fn an_ask_row_renders_the_escalation_on_a_capable_host() {
         Some(0),
         "an answered escalation is exit 0 with a body\n{cause}"
     );
-    let json: serde_json::Value =
-        serde_json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
+    let json: batten_facts::json::Value =
+        batten_facts::json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
     let hook_output = &json["hookSpecificOutput"];
     assert_eq!(
         hook_output["permissionDecision"], "ask",
@@ -220,8 +221,8 @@ fn a_deny_row_still_denies_on_the_capable_host() {
         Some(0),
         "the body carries this host's verdict\n{cause}"
     );
-    let json: serde_json::Value =
-        serde_json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
+    let json: batten_facts::json::Value =
+        batten_facts::json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
     assert_eq!(
         json["hookSpecificOutput"]["permissionDecision"], "deny",
         "a `deny` row must still refuse rather than escalate: {body}"
@@ -239,11 +240,7 @@ fn a_deny_row_still_denies_on_the_capable_host() {
 #[test]
 fn ask_on_a_tree_rule_is_a_usage_error() {
     let dir = tree_fixture("ask-tree-scope");
-    let out = common::batten()
-        .args(["check"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(&dir, ["check"]).expect("run batten");
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -264,11 +261,7 @@ fn ask_on_a_tree_rule_is_a_usage_error() {
 #[test]
 fn ask_without_a_reason_is_a_usage_error() {
     let dir = fixture("ask-no-reason", "ask", None);
-    let out = common::batten()
-        .args(["check"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(&dir, ["check"]).expect("run batten");
     assert_eq!(out.status.code(), Some(1), "exit 1, at load");
     let cause = stderr(&out);
     assert!(
@@ -311,8 +304,8 @@ fn the_disposition_is_the_rows_rather_than_the_kinds() {
         Some(0),
         "the body carries this host's verdict\n{cause}"
     );
-    let json: serde_json::Value =
-        serde_json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
+    let json: batten_facts::json::Value =
+        batten_facts::json::from_str(body.trim()).expect("the host's verdict envelope is JSON");
     assert_eq!(
         json["hookSpecificOutput"]["permissionDecision"], "ask",
         "a non-shape row's `ask` must escalate too: {body}"

@@ -1,0 +1,65 @@
+requires = "^1.22"
+summary = "A wall-clock read inside a holder of the run's cache, collect settings or clock is the run's clock (CLOUD-2904 AU30): `SystemTime::now()` becomes `cache.clock().wall()`, `settings.clock.wall()` or `clock.wall()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/receipt.rs",
+  "crates/batten/src/collect.rs",
+  "crates/batten/src/capture.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::time::SystemTime::now",
+  ], to = "cache.clock().wall", within = [
+    "intake_one",
+    "dispatch_session_endings",
+    "run_claim_carry",
+    "spend_the_matrix",
+    "adjudicate_payload_promoted",
+    "config_write_breaks",
+    "snapshot_protected",
+    "record_one_agent_fact",
+    "mint_receipts",
+    "run_record",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::time::SystemTime::now",
+  ], to = "settings.clock.wall", within = [
+    "collect_toward_max_in",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::time::SystemTime::now",
+  ], to = "clock.wall", within = [
+    "evict_to_budget_in_keeping",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn mint_receipts(cache: &ParseCache, declared: &[Row]) {
+    let note = "std::time::SystemTime::now()";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+}
+fn collect_toward_max_in(settings: &Settings, repo: &Path) {
+    let scanned = std::time::SystemTime::now();
+}
+fn unrelated() {
+    let elsewhere = std::time::SystemTime::now();
+}
+"""
+after = """
+fn mint_receipts(cache: &ParseCache, declared: &[Row]) {
+    let note = "std::time::SystemTime::now()";
+    let now = cache.clock().wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+}
+fn collect_toward_max_in(settings: &Settings, repo: &Path) {
+    let scanned = settings.clock.wall();
+}
+fn unrelated() {
+    let elsewhere = std::time::SystemTime::now();
+}
+"""

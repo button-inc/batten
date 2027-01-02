@@ -1,0 +1,98 @@
+requires = "^1.16"
+summary = "The measuring, replay, doctor and release bodies that already hold the run's parse cache or filesystem reach the disk through it (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/dist.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/replay.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "acquire_out_dir",
+    "archive_verdicts",
+    "invocation",
+    "out_dir",
+    "run_cargo_dist",
+    "run_target",
+    "stage",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "cache.files().remove_file_at", within = [
+    "count",
+    "purge",
+    "replay",
+    "stage",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "cache.files().remove_dir_all", within = [
+    "acquire_out_dir",
+    "count",
+    "invocation",
+    "out_dir",
+    "purge",
+    "replay",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "bench",
+    "config_load",
+    "stage_commit",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "cache.files().source_text_at", within = [
+    "build",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "cache.files().replace_at", within = [
+    "build",
+    "measure",
+    "purge",
+    "run_cargo_dist",
+    "stage_commit",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+fn build(cache: &H, root: &Path) -> Result<()> {
+    let s = "crate::durable::replace(p)";
+    // crate::durable::replace(p)
+    crate::durable::replace(parent)?;
+    other::replace(parent)?;
+    Ok(())
+}
+fn holds_no_run(root: &Path) -> Result<()> {
+    crate::durable::replace(&work)?;
+    Ok(())
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+fn build(cache: &H, root: &Path) -> Result<()> {
+    let s = "crate::durable::replace(p)";
+    // crate::durable::replace(p)
+    cache.files().replace_at(parent)?;
+    other::replace(parent)?;
+    Ok(())
+}
+fn holds_no_run(root: &Path) -> Result<()> {
+    crate::durable::replace(&work)?;
+    Ok(())
+}
+""" },
+]

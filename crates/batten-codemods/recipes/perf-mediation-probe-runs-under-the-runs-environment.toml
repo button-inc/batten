@@ -1,0 +1,71 @@
+requires = "^1.22"
+summary = "perf's surface probe of a measured binary runs under the run's environment (CLOUD-2904 AU30): `mediation_verb` takes it, `invocation` and `arms` hand `&cache.env()`"
+edition = "2024"
+roots = ["crates/batten/src/perf.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mediation_verb",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "mediation_verb",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "invocation",
+    "arms",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn mediation_verb(bin: &Path) -> Result<String> {
+    let note = "mediation_verb(bin)";
+    Ok(String::new())
+}
+fn invocation(cache: &ParseCache, repo: &Path) -> Result<Vec<Record>> {
+    let verb = mediation_verb(&head_bin)?;
+    Ok(Vec::new())
+}
+fn arms(cache: &ParseCache, base_bin: &Path, head_bin: &Path) -> Result<Vec<Record>> {
+    let base_verb = mediation_verb(base_bin)?;
+    let head_verb = mediation_verb(head_bin)?;
+    Ok(Vec::new())
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn verb() -> Result<()> {
+        assert_eq!(mediation_verb(&answers)?, "adjudicate");
+        let Err(absent) = mediation_verb(&dir.join("absent")) else {
+            bail!("absent");
+        };
+        Ok(())
+    }
+}
+"""
+after = """
+fn mediation_verb(env: &batten_ambient::host::HostEnv, bin: &Path) -> Result<String> {
+    let note = "mediation_verb(bin)";
+    Ok(String::new())
+}
+fn invocation(cache: &ParseCache, repo: &Path) -> Result<Vec<Record>> {
+    let verb = mediation_verb(&cache.env(), &head_bin)?;
+    Ok(Vec::new())
+}
+fn arms(cache: &ParseCache, base_bin: &Path, head_bin: &Path) -> Result<Vec<Record>> {
+    let base_verb = mediation_verb(&cache.env(), base_bin)?;
+    let head_verb = mediation_verb(&cache.env(), head_bin)?;
+    Ok(Vec::new())
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn verb() -> Result<()> {
+        assert_eq!(mediation_verb(&batten_ambient::host::HostEnv::default(), &answers)?, "adjudicate");
+        let Err(absent) = mediation_verb(&batten_ambient::host::HostEnv::default(), &dir.join("absent")) else {
+            bail!("absent");
+        };
+        Ok(())
+    }
+}
+"""

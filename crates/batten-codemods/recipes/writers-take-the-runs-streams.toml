@@ -1,0 +1,87 @@
+requires = "^1.23"
+summary = "A writer holding the run writes to the run's streams and reads what the run publishes, never a process slot (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/githook.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "crate::exec::stderr",
+    "exec::stderr",
+  ], to = "cache.stderr", within = [
+    "dispatched",
+    "publish_batch",
+    "pull_rows",
+    "pull_mutate",
+    "graph_in_process",
+    "run_followed",
+    "engine_install",
+    "run_session_setup",
+    "rustc_wrapped",
+    "run_reach_seed",
+    "journaled",
+    "request_seed",
+    "seed_passes",
+    "swept_in",
+    "selection_of",
+    "run_union",
+    "check",
+    "answered_in_process",
+    "say_waiting",
+    "run_node",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::exec::stdout",
+    "exec::stdout",
+  ], to = "cache.stdout", within = [
+    "task_wake",
+    "rustc_wrapped",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::exec::published_var",
+  ], to = "cache.published_var", within = [
+    "pair",
+    "env_var",
+    "graph_phase",
+    "run_node",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn say_waiting(cache: &ParseCache) {
+    let note = "crate::exec::stderr()";
+    let _ = writeln!(crate::exec::stderr(), "waiting");
+    let engine = crate::exec::published_var("BATTEN_BIN");
+}
+fn run_node(cache: &ParseCache) {
+    let in_process = crate::exec::published_var("BATTEN_BIN").is_some();
+    let _ = std::io::Write::write_all(&mut crate::exec::stderr(), b"x");
+}
+fn elsewhere() {
+    let _ = writeln!(crate::exec::stderr(), "the process's own");
+}
+"""
+after = """
+fn say_waiting(cache: &ParseCache) {
+    let note = "crate::exec::stderr()";
+    let _ = writeln!(cache.stderr(), "waiting");
+    let engine = crate::exec::published_var("BATTEN_BIN");
+}
+fn run_node(cache: &ParseCache) {
+    let in_process = cache.published_var("BATTEN_BIN").is_some();
+    let _ = std::io::Write::write_all(&mut cache.stderr(), b"x");
+}
+fn elsewhere() {
+    let _ = writeln!(crate::exec::stderr(), "the process's own");
+}
+"""

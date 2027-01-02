@@ -41,15 +41,15 @@
 # and no admission can clear it — `batten override request` and `spend` are
 # themselves mediated calls — so promotion is a step taken once, on purpose, with
 # a measurement behind it.
-#MUTANT-SUITE crates/batten/tests/it/repetition.rs
+#MUTANT-SUITE policy:policy/repetition-without-progress.rego
 # THE BRACKETS ARE ESCAPED, and were not (CLOUD-1445). `sed` read
 # `["agent-turn-run"]` as a bracket expression — one character from the set those
 # letters spell — so the pattern matched nothing, the staged copy was
 # byte-identical, and the first sweep reported `inert-mutation`. The row below it
 # names no bracket, applies, and was not reported: that pair is what located the
 # cause in the escaping rather than in the predicate.
-#MUTANT run-may-go-unbounded|s@^	input.facts.extracted\["agent-turn-run"\] >= threshold$@	false@|a_monologue_run_is_reported
-#MUTANT threshold-may-slip|s@^threshold := 3$@threshold := 2@|two_turns_in_a_row_is_not_a_run
+#MUTANT run-may-go-unbounded|s@^	input.facts.extracted\["agent-turn-run"\] >= threshold$@	false@|test_a_monologue_run_is_reported
+#MUTANT threshold-may-slip|s@^threshold := 3$@threshold := 2@|test_two_turns_in_a_row_is_not_a_run
 
 # METADATA
 # description: |
@@ -105,13 +105,13 @@ test_the_finding_carries_a_count_and_nothing_else if {
 # ONE BELOW THE THRESHOLD IS CLEAN. An off-by-one here moves the whole population
 # the rule fires on.
 test_two_turns_in_a_row_is_not_a_run if {
-	count(violation) == 0 with input as session({"turn run loose": 2})
+	count(violation) == 0 with input as session({"agent-turn-run": 2})
 }
 
 # THE ARM THAT MAKES ADJACENCY WORTH HAVING: a session that acts between turns
 # has a trailing run of one however long it runs.
 test_a_session_that_acts_between_turns_is_clean if {
-	count(violation) == 0 with input as session({"turn run loose": 1})
+	count(violation) == 0 with input as session({"agent-turn-run": 1})
 }
 
 # COULD NOT LOOK IS NOT INNOCENCE, and it is not guilt either.

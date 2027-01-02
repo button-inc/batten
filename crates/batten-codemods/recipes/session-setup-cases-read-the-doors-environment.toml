@@ -1,0 +1,26 @@
+requires = "^1.21"
+summary = "An integration case finds the session-setup record where its run put it (CLOUD-2904 AU30): under the environment the in-process door hands the run, `common::case_env()`, never the process's"
+edition = "2024"
+roots = ["crates/batten/tests/it"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::session_setup::dir_of",
+    "batten::session_setup::record_parent",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&common::case_env()", test_arg = "&common::case_env()" },
+]
+
+[[fixtures]]
+before = """
+fn seed(dir: &Path) {
+    let note = "batten::session_setup::dir_of(&git_dir)";
+    let setup = batten::session_setup::dir_of(&git_dir);
+    assert!(batten::session_setup::record_parent(&Disk, &git_dir, SESSION, &payload));
+}
+"""
+after = """
+fn seed(dir: &Path) {
+    let note = "batten::session_setup::dir_of(&git_dir)";
+    let setup = batten::session_setup::dir_of(&common::case_env(), &git_dir);
+    assert!(batten::session_setup::record_parent(&common::case_env(), &Disk, &git_dir, SESSION, &payload));
+}
+"""

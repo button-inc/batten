@@ -140,12 +140,11 @@ fn main() -> std::io::Result<()> {
     // The binary boundary is the one sanctioned place to write, and an example
     // IS that boundary — but the workspace lint is crate-wide, so the exemption
     // is stated here rather than assumed.
-    #[expect(
-        clippy::print_stdout,
-        reason = "an example target is a binary boundary; this line is the bench's only output"
-    )]
     {
-        println!("address-transport-bench: bench/address-transport/RESULTS.md written");
+        _ = writeln!(
+            batten::exec::stdout(),
+            "address-transport-bench: bench/address-transport/RESULTS.md written"
+        );
     }
     Ok(())
 }

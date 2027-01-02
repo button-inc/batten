@@ -1,0 +1,43 @@
+requires = "^1.22"
+summary = "The hook's session facts read the task-set record under the run's environment: `task_facts` takes it from `session_facts`' cache (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "task_facts",
+    "taskset::refresh",
+    "taskset::cached_bodies",
+    "taskset::cached_with_bodies",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "taskset::refresh",
+    "taskset::cached_bodies",
+    "taskset::cached_with_bodies",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "task_facts",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn session_facts(cache: &ParseCache, policy: &Policy, envelope: &Envelope) -> Facts {
+    let note = "task_facts(policy, envelope)";
+    task_facts(policy, envelope)
+}
+fn task_facts(policy: &Policy, envelope: &Envelope) -> Facts {
+    let kept = other::refresh(root);
+    taskset::cached_with_bodies(hook_authority_root())
+}
+"""
+after = """
+fn session_facts(cache: &ParseCache, policy: &Policy, envelope: &Envelope) -> Facts {
+    let note = "task_facts(policy, envelope)";
+    task_facts(&cache.env(), policy, envelope)
+}
+fn task_facts(env: &batten_ambient::host::HostEnv, policy: &Policy, envelope: &Envelope) -> Facts {
+    let kept = other::refresh(root);
+    taskset::cached_with_bodies(env, hook_authority_root())
+}
+"""

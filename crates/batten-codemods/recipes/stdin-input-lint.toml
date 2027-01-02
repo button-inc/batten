@@ -1,0 +1,12 @@
+requires = "^1.3"
+summary = "`lint::host_drift` takes the verb's `&mut Input` first, so a `-` payload is the scoped pipe rather than the process's stdin; its own cases pass a scoped empty pipe (CLOUD-2904). `ci::host_drift`, another module's function of the same name, is kept"
+edition = "2024"
+roots = ["crates/batten/src/lint.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "host_drift",
+  ], param = "input: &mut crate::input::Input", arg = "input", test_arg = "&mut crate::input::Input::new(Some(String::new()), None, None)" },
+]
+fixtures = [
+  { before = "fn host_drift(d: &P) -> R { crate::ci::host_drift(c, h) }\n#[test] fn t() { host_drift(&d); }\n", after = "fn host_drift(input: &mut crate::input::Input, d: &P) -> R { crate::ci::host_drift(c, h) }\n#[test] fn t() { host_drift(&mut crate::input::Input::new(Some(String::new()), None, None), &d); }\n" },
+]

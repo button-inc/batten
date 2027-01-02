@@ -1,0 +1,46 @@
+requires = "^1.22"
+summary = "The engine source's digest and a pinned release's cached path are read under an environment handed in: the tracked inputs, the state checkout and the state root it caches under (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/engine.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "crate::state::repo_state_dir",
+  ], to = "crate::state::repo_state_dir_in", within = [
+    "pinned_path",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "crate::state::repo_state_dir_in",
+    "digest",
+    "pinned_path",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::tracked_paths",
+    "crate::git::state_checkout",
+    "crate::state::repo_state_dir_in",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "digest",
+    "pinned_path",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn pinned_path(root: &Path) -> Option<PathBuf> {
+    let note = "crate::state::repo_state_dir(root)";
+    crate::state::repo_state_dir(&crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)).ok()
+}
+fn elsewhere(root: &Path) -> Option<PathBuf> {
+    crate::state::repo_state_dir(root).ok()
+}
+"""
+after = """
+fn pinned_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    let note = "crate::state::repo_state_dir(root)";
+    crate::state::repo_state_dir_in(env, &crate::git::state_checkout(env, root)).ok()
+}
+fn elsewhere(root: &Path) -> Option<PathBuf> {
+    crate::state::repo_state_dir(root).ok()
+}
+"""

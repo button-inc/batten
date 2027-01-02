@@ -7,3 +7,4 @@ tag v0.0.225
 a68e91f715ac1d617918579b0f5d2158aecac241371cc08edf3d9fc1f7b17cbb  batten-v0.0.225-aarch64-unknown-linux-musl.tar.gz
 731e95f37b0807a194bb58d0198f3481d10e56bb61244ea3120cea538d60c616  batten-v0.0.225-x86_64-apple-darwin.tar.gz
 ef636a3bc382052190bee19ae2bf868bfab6bbbfa78f79af0ed7f964fd51eaf6  batten-v0.0.225-aarch64-apple-darwin.tar.gz
+e4904163f73db72bc94d8c7f89590099720e62fdf69fe913b315cec2bf7897e1  batten-v0.0.225-x86_64-pc-windows-gnu.zip

@@ -1,0 +1,35 @@
+requires = "^1.22"
+summary = "Functions already holding an environment hand git that environment where they handed the process slot: a session-setup record's checkout and the mutation cover's tracked files (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/session_setup.rs", "crates/batten/src/mutate/cover.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+    "crate::git::tracked_paths",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "host_env", within = [
+    "dir_of",
+    "checkout_files",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn dir_of(host_env: &HostEnv, anchor: &Path) -> PathBuf {
+    let note = "crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), anchor)";
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), anchor)
+}
+fn elsewhere(anchor: &Path) -> PathBuf {
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), anchor)
+}
+"""
+after = """
+fn dir_of(host_env: &HostEnv, anchor: &Path) -> PathBuf {
+    let note = "crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), anchor)";
+    crate::git::state_checkout(host_env, anchor)
+}
+fn elsewhere(anchor: &Path) -> PathBuf {
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), anchor)
+}
+"""

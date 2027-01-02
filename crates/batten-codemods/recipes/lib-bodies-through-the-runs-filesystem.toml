@@ -1,0 +1,189 @@
+requires = "^1.16"
+summary = "Inside lib.rs functions that already hold the run's filesystem or parse cache, direct disk calls go through the seam (AU31): std::fs::create_dir_all, std::fs::remove_file, fsio::stream::source_text, durable::replace and durable::append become the seam's methods"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "engine_update",
+    "notice_once",
+    "unread_history",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "engine_update",
+    "notice_once",
+    "unread_history",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "adopt_engine_key",
+    "commit_admissions",
+    "config_write_breaks",
+    "filed_here_rows",
+    "filed_rows_rung",
+    "idle_under_lap_block",
+    "mint_receipts",
+    "refresh_tasks_link",
+    "refresh_transcript_link",
+    "run_ci_suites",
+    "run_claim_carry",
+    "run_defects_add",
+    "run_hk",
+    "run_policy_hooks",
+    "run_release",
+    "run_target",
+    "stale_lap_block",
+    "unanswered_operator_block",
+    "unpushed_block",
+    "watchdog_stop",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "adopt_engine_key",
+    "commit_admissions",
+    "config_write_breaks",
+    "filed_here_rows",
+    "filed_rows_rung",
+    "idle_under_lap_block",
+    "mint_receipts",
+    "refresh_tasks_link",
+    "refresh_transcript_link",
+    "run_ci_suites",
+    "run_claim_carry",
+    "run_defects_add",
+    "run_hk",
+    "run_policy_hooks",
+    "run_release",
+    "run_target",
+    "stale_lap_block",
+    "unanswered_operator_block",
+    "unpushed_block",
+    "watchdog_stop",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "cache.files().remove_file_at", within = [
+    "adopt_engine_key",
+    "commit_admissions",
+    "config_write_breaks",
+    "filed_here_rows",
+    "filed_rows_rung",
+    "idle_under_lap_block",
+    "mint_receipts",
+    "refresh_tasks_link",
+    "refresh_transcript_link",
+    "run_ci_suites",
+    "run_claim_carry",
+    "run_defects_add",
+    "run_hk",
+    "run_policy_hooks",
+    "run_release",
+    "run_target",
+    "stale_lap_block",
+    "unanswered_operator_block",
+    "unpushed_block",
+    "watchdog_stop",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "cache.files().replace_at", within = [
+    "adopt_engine_key",
+    "commit_admissions",
+    "config_write_breaks",
+    "filed_here_rows",
+    "filed_rows_rung",
+    "idle_under_lap_block",
+    "mint_receipts",
+    "refresh_tasks_link",
+    "refresh_transcript_link",
+    "run_ci_suites",
+    "run_claim_carry",
+    "run_defects_add",
+    "run_hk",
+    "run_policy_hooks",
+    "run_release",
+    "run_target",
+    "stale_lap_block",
+    "unanswered_operator_block",
+    "unpushed_block",
+    "watchdog_stop",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::append",
+    "durable::append",
+  ], to = "cache.files().append_whole_lines_at", within = [
+    "adopt_engine_key",
+    "commit_admissions",
+    "config_write_breaks",
+    "filed_here_rows",
+    "filed_rows_rung",
+    "idle_under_lap_block",
+    "mint_receipts",
+    "refresh_tasks_link",
+    "refresh_transcript_link",
+    "run_ci_suites",
+    "run_claim_carry",
+    "run_defects_add",
+    "run_hk",
+    "run_policy_hooks",
+    "run_release",
+    "run_target",
+    "stale_lap_block",
+    "unanswered_operator_block",
+    "unpushed_block",
+    "watchdog_stop",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "append_whole_lines_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+fn run_hk(cache: &config::ParseCache, root: &Path) -> Result<()> {
+    let s = "std::fs::create_dir_all(p)";
+    // std::fs::create_dir_all(p)
+    std::fs::create_dir_all(parent)?;
+    x::std::fs::create_dir_all(parent)?;
+    crate::durable::replace(&artifact, text)?;
+    assert!(crate::fsio::stream::source_text(&artifact).is_ok());
+    Ok(())
+}
+fn run_declared_sweep(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(&work)?;
+    Ok(())
+}
+fn notice_once(files: &dyn Files, path: &Path) {
+    let _ = crate::fsio::stream::source_text(path);
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+fn run_hk(cache: &config::ParseCache, root: &Path) -> Result<()> {
+    let s = "std::fs::create_dir_all(p)";
+    // std::fs::create_dir_all(p)
+    cache.files().create_dir_all_at(parent)?;
+    x::std::fs::create_dir_all(parent)?;
+    cache.files().replace_at(&artifact, text)?;
+    assert!(cache.files().source_text_at(&artifact).is_ok());
+    Ok(())
+}
+fn run_declared_sweep(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(&work)?;
+    Ok(())
+}
+fn notice_once(files: &dyn Files, path: &Path) {
+    let _ = files.source_text_at(path);
+}
+""" },
+]

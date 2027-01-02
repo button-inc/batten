@@ -1,0 +1,52 @@
+requires = "^1.28"
+summary = "A sweep's stored build format and digest memo are read on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "Format::load",
+    "schema::Format::load",
+    "DigestMemo::loaded",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "DigestMemo::loaded",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&memory", within = [
+    "an_unchanged_context_takes_no_case_digest_again",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "Format::load",
+    "schema::Format::load",
+    "DigestMemo::loaded",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "held_census_over",
+    "reached",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "Format::load",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "disk", within = [
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+  ] },
+]
+fixtures = [
+  { before = """
+fn held_census_over(cache: &Cache) {
+    let said = "Format::load(base, key)";
+    schema::Format::load(base, key);
+}
+""", after = """
+fn held_census_over(cache: &Cache) {
+    let said = "Format::load(base, key)";
+    schema::Format::load(cache.files(), base, key);
+}
+""" },
+]

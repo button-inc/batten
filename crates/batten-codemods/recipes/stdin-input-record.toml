@@ -1,0 +1,31 @@
+requires = "^1.3"
+summary = "every `record` reading that took stdin takes the verb's `&mut Input` first, threaded bottom-up from `verdict_lines` to each `run_*` the dispatch calls, so a library caller scopes the pipe and no case spawns the binary to feed one (CLOUD-2904). A call in test code passes a scoped empty pipe"
+edition = "2024"
+roots = ["crates/batten/src/record.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "verdict_lines",
+    "document_or_stdin",
+    "graph_on_stdin",
+    "graph_for",
+    "evaluator_closure_reading",
+    "crate_reach_reading",
+    "macos_link_reading",
+    "turn_reading",
+    "derive_reading",
+    "decide_record",
+    "run_tool",
+    "run_tool_picked",
+    "run_forge",
+    "run_closes",
+    "run_plan",
+    "run_named",
+    "run_keyed",
+    "run_journal",
+    "run_derive",
+    "run_probe",
+  ], param = "input: &mut crate::input::Input", arg = "input", test_arg = "&mut crate::input::Input::new(Some(String::new()), None, None)" },
+]
+fixtures = [
+  { before = "fn verdict_lines() -> R { x() }\nfn run_named(f: &str) -> R { verdict_lines() }\nfn kept() { crate::probe::run_named(c); }\n", after = "fn verdict_lines(input: &mut crate::input::Input) -> R { x() }\nfn run_named(input: &mut crate::input::Input, f: &str) -> R { verdict_lines(input) }\nfn kept() { crate::probe::run_named(c); }\n" },
+]

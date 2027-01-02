@@ -1,0 +1,13 @@
+requires = "^1.9"
+summary = "`findings::record` and `record_sequence` took the run's parse cache past clippy's limit of seven arguments (AU31): each pairs the cache with the store directory it reads through it"
+edition = "2024"
+roots = ["crates/batten/src/findings.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "record",
+    "record_sequence",
+  ], pair = [
+    "cache",
+    "store_dir",
+  ] },
+]

@@ -1,0 +1,46 @@
+requires = "^1.22"
+summary = "Policy-load cases holding no cache hand a default environment in the run they pass (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/admission_narrowing.rs",
+  "crates/batten/tests/it/land_lap.rs",
+  "crates/batten/tests/it/land_stage_direct.rs",
+  "crates/batten/tests/it/policy_cache.rs",
+  "crates/batten/tests/it/policy_execution.rs",
+  "crates/batten/tests/it/policy_presets.rs",
+  "crates/batten/tests/it/release_hygiene.rs",
+  "crates/batten/tests/it/report_only.rs",
+  "crates/batten/tests/it/verdict_registry.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "policy::load",
+    "batten::policy::load",
+    "policy::load_from",
+    "batten::policy::load_from",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "join-tuple-argument", functions = [
+    "policy::load",
+    "batten::policy::load",
+    "policy::load_from",
+    "batten::policy::load_from",
+  ], first = "env", at = 0 },
+]
+
+[[fixtures]]
+before = """
+fn case(stores: &OnDisk, root: &Path) {
+    let note = "policy::load((&Arc::default(), stores, &Disk), root)";
+    let _ = policy::load((&Arc::default(), stores, &Disk), root);
+    let _ = batten::policy::load_from((&Arc::default(), stores, &Disk), root);
+    let _ = other::load((&Arc::default(), stores, &Disk), root);
+}
+"""
+after = """
+fn case(stores: &OnDisk, root: &Path) {
+    let note = "policy::load((&Arc::default(), stores, &Disk), root)";
+    let _ = policy::load((&batten_ambient::host::HostEnv::default(), &Arc::default(), stores, &Disk), root);
+    let _ = batten::policy::load_from((&batten_ambient::host::HostEnv::default(), &Arc::default(), stores, &Disk), root);
+    let _ = other::load((&Arc::default(), stores, &Disk), root);
+}
+"""

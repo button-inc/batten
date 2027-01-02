@@ -33,7 +33,7 @@ const HARNESS: [&str; 3] = ["arbitrary", "jobserver", "libfuzzer-sys"];
 /// Every sourced package in the lock at `path`, with the `version source
 /// checksum` pins it carries.
 fn pinned(path: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let text = std::fs::read_to_string(common::at_root(path)).expect("the lock reads");
+    let text = batten::fsio::stream::source_text(common::at_root(path)).expect("the lock reads");
     let lock: toml::Value = toml::from_str(&text).expect("the lock is TOML");
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for package in lock

@@ -36,8 +36,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use batten::provision::digest;
-use common::{Fixture, StateHome, batten, git_in, scratch};
+use batten::digest::sha256_hex as digest;
+use common::{Fixture, StateHome, batten, scratch};
 
 /// A repository, an isolated `HOME`/`XDG_DATA_HOME`, and a place to write stub
 /// artifacts — the shape `tests/provision.rs` already uses, for the same reason:
@@ -55,9 +55,8 @@ impl Env {
         let repo = Fixture::at(root.join("repo"))
             .file("README.md", "base\n")
             .build();
-        git_in(&repo, &["init", "-q"]);
-        git_in(&repo, &["add", "-A"]);
-        git_in(&repo, &["commit", "-q", "-m", "base"]);
+        crate::common::init_main(&repo);
+        crate::common::commit_all(&repo, "base");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&artifacts).unwrap();
         Env {
@@ -72,7 +71,7 @@ impl Env {
             .state_home(&self.home)
             .args(args)
             .current_dir(&self.repo)
-            .output()
+            .streamed_output()
             .expect("run batten")
     }
 
@@ -95,7 +94,7 @@ impl Env {
     fn install_scanner(&self, script: &str) {
         let path = self.artifacts.join("ripsecrets");
         fs::write(&path, script).unwrap();
-        let bytes = fs::read(&path).unwrap();
+        let bytes = batten::fsio::stream::source_bytes(&path).unwrap();
         self.config(&format!("file://{}", path.display()), &digest(&bytes));
         let applied = self.run(&["provision", "apply"]);
         assert!(
@@ -138,7 +137,7 @@ impl Env {
     /// cannot complete, and a single-rule fixture cannot show it.
     fn add_rule(&self, toml: &str) {
         let path = self.repo.join("batten.toml");
-        let existing = fs::read_to_string(&path).unwrap();
+        let existing = batten::fsio::stream::source_text(&path).unwrap();
         fs::write(&path, format!("{existing}\n{toml}")).unwrap();
     }
 
@@ -159,7 +158,7 @@ fn collect(dir: &Path, out: &mut Vec<u8>) {
         let path = entry.path();
         if path.is_dir() {
             collect(&path, out);
-        } else if let Ok(bytes) = fs::read(&path) {
+        } else if let Ok(bytes) = batten::fsio::stream::source_bytes(&path) {
             out.extend_from_slice(&bytes);
             out.push(b'\n');
         }
@@ -278,8 +277,8 @@ fn the_json_document_carries_no_span_either() {
 
     let out = env.run(&["enforce", "-J"]);
     assert_eq!(out.status.code(), Some(2));
-    let document: serde_json::Value =
-        serde_json::from_slice(&out.stdout).expect("the -J document parses");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&out.stdout).expect("the -J document parses");
     let finding = &document["findings"][0];
     assert_eq!(finding["path"], "app.conf");
     assert_eq!(finding["line"], 1);
@@ -297,7 +296,7 @@ fn the_emitted_identity_is_secret_class_and_differs_from_the_unkeyed_digest() {
     env.install_scanner(&stub(&[("app.conf", 1, Some(TOKEN_PARTS))], 1));
 
     let out = env.run(&["enforce", "-J"]);
-    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let document: batten_facts::json::Value = batten_facts::json::from_slice(&out.stdout).unwrap();
     let identity = &document["findings"][0]["identity"];
 
     // The version tag is what asserts the adapter selected the KEYED path: an
@@ -334,7 +333,8 @@ fn two_repositories_mint_two_keys_and_two_identities_for_one_secret() {
         env.file("app.conf", &format!("api_key = \"{secret}\"\n"));
         env.install_scanner(&stub(&[("app.conf", 1, Some(TOKEN_PARTS))], 1));
         let out = env.run(&["enforce", "-J"]);
-        let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_slice(&out.stdout).unwrap();
         document["findings"][0]["identity"]["fingerprint"]
             .as_str()
             .unwrap()
@@ -683,13 +683,15 @@ fn the_data_channel_reports_the_contained_failure_as_a_class_token_alone() {
 
     let out = env.run(&["enforce", "--json"]);
     assert_eq!(out.status.code(), Some(3));
-    let document: serde_json::Value =
-        serde_json::from_slice(&out.stdout).expect("-J stdout is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&out.stdout).expect("-J stdout is JSON");
 
     assert_eq!(document["errored"][0]["rule"], "source carry unsafe");
     assert_eq!(document["errored"][0]["class"], "internal");
     assert_eq!(
-        document["errored"][0].as_object().map(serde_json::Map::len),
+        document["errored"][0]
+            .as_object()
+            .map(batten_facts::json::Map::len),
         Some(2),
         "the class token and the id, and no third key a reason could ride in on"
     );

@@ -1,5 +1,5 @@
-#MUTANT-SUITE crates/batten/tests/it/connector_not_granted.rs
-#MUTANT write-grant-refused|s@^\tnot unreduced\[trim_prefix(entry, "mcp__Linear__")\]$@\ttrue@|a_raw_write_grant_is_clean
+#MUTANT-SUITE policy:policy/connector-not-granted.rego
+#MUTANT write-grant-refused|s@^\tnot unreduced\[trim_prefix(entry, "mcp__Linear__")\]$@\ttrue@|test_a_write_grant_is_clean
 
 # METADATA
 # description: |
@@ -53,7 +53,7 @@ rules contains "connector grant loose"
 # below silent, and the could-not-look finding to `input.tree.missing`, which the
 # engine owns.
 allows := entries if {
-	entries := input.tree.documents[".claude/settings.json"].permissions.allow
+	entries = input.tree.documents[".claude/settings.json"].permissions.allow
 	is_array(entries)
 }
 
@@ -156,5 +156,3 @@ test_no_permissions_block_answers_nothing if {
 test_no_settings_file_answers_nothing if {
 	count(violation) == 0 with input as {"tree": {"documents": {}}}
 }
-
-#MUTANT-EXEMPT CLOUD-1260|no `tests/connector-not-granted.bats` exists and none may be added: `mutant` resolves a gate's suite as `tests/$gate.bats`, and `shell add refused` refuses adding one, so there is no named case a mutation could turn red. The load-time tier is this file's own `test_` rules and the engine tier is `crates/batten/tests/connector_not_granted.rs`, neither of which is what the mutation runner drives

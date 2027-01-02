@@ -1,0 +1,103 @@
+requires = "^1.22"
+summary = "A singleton's pause between sightings is the run's clock (CLOUD-2904 AU30): `singleton_acquire`/`singleton_acquire_at` and `exec::hold` take it, holders of the run's cache hand `&cache.clock()`"
+edition = "2024"
+roots = [
+  "crates/batten-base/src/task.rs",
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/session_setup.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/tests/it/answer_operator.rs",
+  "crates/batten/tests/it/stop_posture.rs",
+  "crates/batten/tests/it/stop_watchdog.rs",
+  "crates/batten/tests/it/land_lap.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "singleton_acquire",
+    "singleton_acquire_at",
+    "task::singleton_acquire",
+    "task::singleton_acquire_at",
+    "super::task::singleton_acquire",
+    "batten_base::task::singleton_acquire",
+    "batten::task::singleton_acquire",
+    "exec::hold",
+    "crate::exec::hold",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "clock", test_arg = "&batten_ambient::clock::Clock::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "task::singleton_acquire",
+    "exec::hold",
+    "crate::exec::hold",
+  ], from = [
+    "clock",
+  ], to = "&cache.clock()", within = [
+    "run_singleton",
+    "run_land_singleton",
+    "run_reach_seed",
+    "run_exec",
+    "run_target",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn singleton_acquire(git_dir: &Path, task: &str, pid: &str, recheck: Duration) -> Claim {
+    let lock = singleton_lock(git_dir, task);
+    match singleton_acquire_at(&lock, pid, recheck, 1) {
+        answered => answered,
+    }
+}
+pub fn singleton_acquire_at(lock: &Path, pid: &str, recheck: Duration, attempts: usize) -> Claim {
+    let note = "singleton_acquire_at(lock)";
+    acquire_pausing(lock, pid, recheck, attempts, pause)
+}
+fn run_singleton(cache: &ParseCache, root: &Path) {
+    let claim = task::singleton_acquire(&git_dir, &task, &pid, recheck);
+}
+fn run_exec(cache: &ParseCache, request: &Request) {
+    let _held = match exec::hold(&cache.env(), exec_lock(request)?.as_ref(), err)? {
+        _ => (),
+    };
+}
+fn run_target(cache: &ParseCache, target: &str) {
+    let _held = match crate::exec::hold(&cache.env(), Some(&want), err)? {
+        _ => (),
+    };
+}
+#[test]
+fn held() {
+    let claim = batten::task::singleton_acquire(&git_dir, "land", &pid, Duration::ZERO);
+    let other = batten_base::task::singleton_acquire(&dir, "land", &own, none);
+}
+"""
+after = """
+pub fn singleton_acquire(clock: &batten_ambient::clock::Clock, git_dir: &Path, task: &str, pid: &str, recheck: Duration) -> Claim {
+    let lock = singleton_lock(git_dir, task);
+    match singleton_acquire_at(clock, &lock, pid, recheck, 1) {
+        answered => answered,
+    }
+}
+pub fn singleton_acquire_at(clock: &batten_ambient::clock::Clock, lock: &Path, pid: &str, recheck: Duration, attempts: usize) -> Claim {
+    let note = "singleton_acquire_at(lock)";
+    acquire_pausing(lock, pid, recheck, attempts, pause)
+}
+fn run_singleton(cache: &ParseCache, root: &Path) {
+    let claim = task::singleton_acquire(&cache.clock(), &git_dir, &task, &pid, recheck);
+}
+fn run_exec(cache: &ParseCache, request: &Request) {
+    let _held = match exec::hold(&cache.clock(), &cache.env(), exec_lock(request)?.as_ref(), err)? {
+        _ => (),
+    };
+}
+fn run_target(cache: &ParseCache, target: &str) {
+    let _held = match crate::exec::hold(&cache.clock(), &cache.env(), Some(&want), err)? {
+        _ => (),
+    };
+}
+#[test]
+fn held() {
+    let claim = batten::task::singleton_acquire(&batten_ambient::clock::Clock::default(), &git_dir, "land", &pid, Duration::ZERO);
+    let other = batten_base::task::singleton_acquire(&batten_ambient::clock::Clock::default(), &dir, "land", &own, none);
+}
+"""

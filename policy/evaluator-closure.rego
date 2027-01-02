@@ -39,9 +39,9 @@
 # upstream happens to resolve to is a property of the world and would fire on
 # every legitimate bump.
 #
-#MUTANT-SUITE crates/batten/tests/it/evaluator_closure.rs
-#MUTANT io-crate-reachable-passes|s@^\tsome line in lines$@\tfalse #@|an_io_crate_in_the_recorded_closure_is_refused
-#MUTANT absent-evaluator-passes|s@^\t"absent" in lines$@\tfalse@|no_evaluator_node_at_all_is_could_not_look_not_a_clean_bill
+#MUTANT-SUITE policy:policy/evaluator-closure.rego
+#MUTANT io-crate-reachable-passes|s@^\tsome line in lines$@\tsome line in []@|test_an_io_crate_in_the_recorded_closure_is_refused
+#MUTANT absent-evaluator-passes|s@^\t"absent" in lines$@\tfalse@|test_a_recorded_absent_evaluator_is_loud_rather_than_clean
 
 # METADATA
 # description: |

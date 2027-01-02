@@ -1,0 +1,24 @@
+requires = "^1.3"
+summary = "every print macro writes through `exec::stdout()` / `exec::stderr()`, the one owner, and every waiver of `print_stdout` / `print_stderr` goes: both lints are `deny`, and `output write loose` holds their waivers at zero (#1276, CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/examples/", "crates/batten/tests/"]
+bases = [{ under = "crates/batten/", base = "batten" }]
+steps = [
+  { primitive = "respell-macro", from = [
+    "println",
+  ], to = "_ = writeln!({base}::exec::stdout()$,args)" },
+  { primitive = "respell-macro", from = [
+    "print",
+  ], to = "_ = write!({base}::exec::stdout()$,args)" },
+  { primitive = "respell-macro", from = [
+    "eprintln",
+  ], to = "_ = writeln!({base}::exec::stderr()$,args)" },
+  { primitive = "respell-macro", from = [
+    "eprint",
+  ], to = "_ = write!({base}::exec::stderr()$,args)" },
+  { primitive = "drop-lint-waivers", lint = "clippy::print_stdout" },
+  { primitive = "drop-lint-waivers", lint = "clippy::print_stderr" },
+]
+fixtures = [
+  { before = "#![allow(clippy::print_stdout, clippy::expect_used)]\nfn f() { println!(\"a {b}\"); eprintln!(); let s = \"println!(x)\"; }\n", after = "#![allow(clippy::expect_used)]\nfn f() { _ = writeln!(batten::exec::stdout(), \"a {b}\"); _ = writeln!(batten::exec::stderr()); let s = \"println!(x)\"; }\n" },
+]

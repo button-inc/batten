@@ -16,7 +16,7 @@
 # somewhere. It deliberately does not judge WHICH comparison is made: asking that
 # would make this module reason about landing policy, and non-negotiable rule 3
 # says a gate resolves to a command and an exit code over an object it decides,
-# never a model verdict. A lane that tests origin and gets the comparison wrong is
+# never a gated-model verdict. A lane that tests origin and gets the comparison wrong is
 # a code review's finding, not this file's.
 
 # The `package batten` schema binding lives in `policy/opa-compliance.rego`, not
@@ -61,8 +61,8 @@ import rego.v1
 # `resolves_head(body)` inside the `lane resolve missing` arm, which is where that
 # question is asked. The named case is unchanged, because the input that
 # discriminates it is unchanged.
-#MUTANT resolution-conjunct-dropped|s@^\tresolves_head(body)$@\ttrue@|an_outsider_reachable_writer_that_resolves_no_outside_head_is_not_a_subject
-#MUTANT-SUITE crates/batten/tests/it/privileged_lane.rs
+#MUTANT resolution-conjunct-dropped|s@^\tresolves_head(body)$@\ttrue@|test_a_scheduled_writer_with_no_outside_head_is_not_a_subject
+#MUTANT-SUITE policy:policy/privileged-lane.rego
 
 rules contains "lane guard other"
 

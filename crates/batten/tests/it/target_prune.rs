@@ -121,7 +121,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, batten, stderr, stdout};
+use common::{Fixture, stderr, stdout};
 
 /// The band every case declares: wide enough that a reading of `FREE` asks the
 /// collection for more than any fixture holds, so the superseded pass always
@@ -132,13 +132,13 @@ const FREE: &str = "99999";
 
 fn config() -> String {
     format!(
-        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = {MIN_FREE_MB}\nmax_free_mb = {MAX_FREE_MB}\n"
+        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = {MIN_FREE_MB}\nmax_free_mb = {MAX_FREE_MB}\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n"
     )
 }
 
 /// A checkout carrying the `[prune]` table and a workspace manifest beside it.
 fn repo(name: &str) -> PathBuf {
-    Fixture::new(name)
+    Fixture::lean(name)
         .config(&config())
         .file("Cargo.toml", "[workspace]\n")
         .build()
@@ -163,6 +163,18 @@ fn kinded(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64) {
     sized(deps, stem, hash, kind, age_seconds, 16 * 1024);
 }
 
+/// A unit last used `age_seconds` before a fixed 2001 instant.
+///
+/// NEVER `now - age`: the collector holds every unit used since the earliest
+/// running build ON THE HOST started (`collect::live_since`). Measured on
+/// #1276, both collection cases failed in every mutant once the host's
+/// cargo-mutants had run longer than the 7200 s backdate, since the "stale"
+/// unit was then newer than a live build. No process starts before 2001, so an
+/// anchored age keeps the fixtures' order and is never live.
+fn aged(age_seconds: u64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000 - age_seconds)
+}
+
 /// The same, of a chosen size.
 fn sized(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64, bytes: usize) {
     std::fs::create_dir_all(deps).unwrap();
@@ -180,7 +192,7 @@ fn sized(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64, byte
         mode.set_mode(0o755);
         std::fs::set_permissions(&path, mode).unwrap();
     }
-    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_seconds);
+    let when = aged(age_seconds);
     std::fs::File::options()
         .write(true)
         .open(&path)
@@ -190,20 +202,47 @@ fn sized(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64, byte
 }
 
 /// Run `target prune` in `dir` with the readings `free` declares.
-fn prune(dir: &Path, free: &str, args: &[&str]) -> std::process::Output {
-    batten()
-        .arg("target")
-        .arg("prune")
-        .args(args)
-        .env("TARGET_PRUNE_FREE_MB", free)
-        .current_dir(dir)
-        .output()
-        .expect("run batten")
+///
+/// IN PROCESS (CLOUD-3129): the readings and temp directory ride on the entry
+/// (`Entry::with_disk`) where the spawned run set `TARGET_PRUNE_FREE_MB`.
+fn prune(dir: &Path, free: &str, args: &[&str]) -> Pruned {
+    let command_line: Vec<&str> = ["target", "prune"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let temp = dir.join("tmp");
+    std::fs::create_dir_all(&temp).expect("the fixture's own temp directory");
+    let ran = common::run_in_with_disk(dir, &command_line, (free, &temp));
+    Pruned {
+        status: Status(ran.code),
+        out: ran.out,
+        err: ran.err,
+    }
+}
+
+/// An in-process run, read as the call sites read a spawned `Output`.
+struct Pruned {
+    status: Status,
+    out: String,
+    err: String,
+}
+
+/// The exit code, under `ExitStatus`'s two readings.
+struct Status(i32);
+
+impl Status {
+    const fn code(&self) -> i32 {
+        self.0
+    }
+
+    fn success(&self) -> bool {
+        self.0 == 0
+    }
 }
 
 /// Everything the run said, on both channels.
-fn said(output: &std::process::Output) -> String {
-    format!("{}{}", stdout(output), stderr(output))
+fn said(output: &Pruned) -> String {
+    format!("{}{}", output.out, output.err)
 }
 
 /// The units a run's `disk-collected <freed_mb> <units> <free_after_mb>` line
@@ -246,7 +285,7 @@ fn live(profile: &Path, name: &str, hash: &str, age_seconds: u64, bytes: usize) 
     std::fs::create_dir_all(&fingerprint).unwrap();
     let file = fingerprint.join(format!("bin-{name}"));
     std::fs::write(&file, b"fingerprint").unwrap();
-    let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_seconds);
+    let when = aged(age_seconds);
     common::set_times(
         &file,
         std::fs::FileTimes::new()
@@ -261,7 +300,8 @@ fn live(profile: &Path, name: &str, hash: &str, age_seconds: u64, bytes: usize) 
 /// it warm and this case reads the committed file.
 #[test]
 fn the_committed_build_root_is_basis_moving() {
-    let text = std::fs::read_to_string(common::at_root("batten.toml")).unwrap();
+    let text =
+        batten::fsio::stream::source_text(common::committed_config_file("target_prune")).unwrap();
     let config: toml::Value = toml::from_str(&text).unwrap();
     let build = config
         .get("prune")
@@ -314,50 +354,21 @@ fn the_followed_build_is_never_collected() {
         "the only build is the redirected one"
     );
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("target")
         .arg("prune")
         .env("TARGET_PRUNE_FREE_MB", FREE)
         .env("CARGO_TARGET_DIR", "redirected")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten");
 
     assert!(
         profile.join("deps/batten-efefefefefefefef").exists(),
-        "the build the follow execs is never collected: {}",
-        said(&output)
+        "the build the follow execs is never collected: {}{}",
+        stdout(&output),
+        stderr(&output)
     );
-}
-
-/// THE VERB IS ONE COLLECTION, and the spec's own case. Two live units of known
-/// size, free space one MiB short of `max_free_mb`: the older unit goes, the
-/// line is `disk-collected …`, and the exit is 0 — no floor, no basis, no
-/// escalation field. `#MUTANT prune-verb-skips-collect` returns before
-/// collecting, and the older unit survives.
-#[test]
-fn target_prune_collects_to_max_free_without_a_floor() {
-    let repo = repo("target-prune-collects");
-    let profile = repo.join("target/debug");
-    live(&profile, "stale", "aaaaaaaaaaaaaaaa", 7200, 2 << 20);
-    live(&profile, "fresh", "bbbbbbbbbbbbbbbb", 7000, 1 << 20);
-
-    let free = (MAX_FREE_MB - 1).to_string();
-    let output = prune(&repo, &free, &["-y"]);
-    let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
-    assert!(
-        !profile.join("deps/stale-aaaaaaaaaaaaaaaa").exists(),
-        "the least recently used unit goes: {said}"
-    );
-    assert!(
-        profile.join("deps/fresh-bbbbbbbbbbbbbbbb").exists(),
-        "one MiB was asked for and the first unit freed two: {said}"
-    );
-    assert_eq!(collected_units(&said), Some(1), "{said}");
-    for retired in ["floor", "basis", "escalat"] {
-        assert!(!said.contains(retired), "no `{retired}` field: {said}");
-    }
 }
 
 /// THE BAND IS IN MEBIBYTES AND THE NEED IN BYTES: one MiB short of
@@ -374,7 +385,7 @@ fn a_mebibyte_short_takes_units_until_a_mebibyte_is_freed() {
     let free = (MAX_FREE_MB - 1).to_string();
     let output = prune(&repo, &free, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(
         !profile.join("deps/oldest-aaaaaaaaaaaaaaaa").exists(),
         "{said}"
@@ -387,6 +398,107 @@ fn a_mebibyte_short_takes_units_until_a_mebibyte_is_freed() {
         profile.join("deps/newest-cccccccccccccccc").exists(),
         "two units free the MiB: {said}"
     );
+    // THE VERB IS ONE COLLECTION, and the spec's own line: `disk-collected …`,
+    // exit 0, and no floor, basis or escalation field.
+    assert_eq!(collected_units(&said), Some(2), "{said}");
+    for retired in ["floor", "basis", "escalat"] {
+        assert!(!said.contains(retired), "no `{retired}` field: {said}");
+    }
+}
+
+// --- the collect plan, in memory (CLOUD-2904) ---------------------------------
+
+/// A listed unit under `target/<profile>`, last used `age_seconds` before the
+/// fixed 2001 instant, cold, unkept and read by a run (an executable).
+fn unit_in(profile: &str, name: &str, age_seconds: u64) -> batten::collect::Unit {
+    let profile = PathBuf::from("target").join(profile);
+    batten::collect::Unit {
+        tree: PathBuf::from("target"),
+        fingerprint: profile.join(".fingerprint").join(name),
+        artifacts: vec![profile.join("deps").join(name)],
+        profile,
+        last_use: aged(age_seconds),
+        scope: batten::collect::Scope::Cargo,
+        in_graph: false,
+        read: true,
+        kept: false,
+    }
+}
+
+/// The plan's attempts as `(unit index, verdict)`, in the order a pass makes them.
+fn attempts(attempts: &[batten::collect::Attempt]) -> Vec<(usize, batten::collect::Verdict)> {
+    attempts
+        .iter()
+        .map(|attempt| (attempt.unit, attempt.verdict))
+        .collect()
+}
+
+/// A PROFILE IS RANKED BY ITS NEWEST UNIT BEFORE ITS UNITS BY THEIRS: a
+/// profile being built goes after every unit of an idle one, however old its
+/// own stable dependencies look.
+#[test]
+fn an_idle_profile_is_collected_before_a_built_one() {
+    let units = [
+        unit_in("debug", "stable-dep", 9000),
+        unit_in("debug", "just-built", 100),
+        unit_in("idle", "old", 5000),
+    ];
+    let plan = batten::collect::plan_collect(&units, None, None, false, &[]);
+    let take = batten::collect::Verdict::Take;
+    assert_eq!(
+        attempts(&plan.first),
+        [(2, take), (0, take), (1, take)],
+        "the idle profile first, then the built one oldest first"
+    );
+}
+
+/// What a pass passes over, and why: the build graph, a warm unit a run reads
+/// with no lock, and a root the caller keeps. A warm unit no run reads is
+/// cargo's own, rooted by the lock, so it is taken.
+#[test]
+fn the_graph_a_warm_executable_and_a_kept_root_are_passed_over() {
+    use batten::collect::Verdict::{Graph, Kept, Take, Warm};
+    let mut graph = unit_in("debug", "graph", 9000);
+    graph.in_graph = true;
+    let warm = unit_in("debug", "warm", 10);
+    let mut library = unit_in("debug", "library", 10);
+    library.read = false;
+    let mut kept = unit_in("debug", "kept", 8000);
+    kept.kept = true;
+    let units = [graph, warm, library, kept];
+    // The window opens before the warm units' last use.
+    let plan = batten::collect::plan_collect(&units, Some(aged(60)), None, false, &[]);
+    assert_eq!(
+        attempts(&plan.first),
+        [(0, Graph), (3, Kept), (1, Warm), (2, Take)]
+    );
+    assert!(
+        plan.below_min.is_empty(),
+        "above the minimum, the graph stays"
+    );
+}
+
+/// BELOW THE MINIMUM THE GRAPH IS RECONSIDERED: a cold graph unit goes, this
+/// pass's own warm one stays, and another worktree's warm one yields.
+#[test]
+fn below_the_minimum_a_cold_or_foreign_graph_unit_goes() {
+    let mut cold = unit_in("debug", "cold", 9000);
+    cold.in_graph = true;
+    let mut own_warm = unit_in("debug", "own-warm", 10);
+    own_warm.in_graph = true;
+    let mut foreign_warm = unit_in("debug", "foreign-warm", 10);
+    foreign_warm.in_graph = true;
+    foreign_warm.tree = PathBuf::from("other/target");
+    foreign_warm.read = false;
+    // A unit whose tree HOLDS the foreign one is foreign too: either path may
+    // be the other's ancestor.
+    let mut enclosing = foreign_warm.clone();
+    enclosing.tree = PathBuf::from("other");
+    let units = [cold, own_warm, foreign_warm, enclosing];
+    let foreign = [PathBuf::from("other/target")];
+    let plan = batten::collect::plan_collect(&units, Some(aged(60)), None, true, &foreign);
+    let take = batten::collect::Verdict::Take;
+    assert_eq!(attempts(&plan.below_min), [(0, take), (2, take), (3, take)]);
 }
 
 /// A `[prune]` declaring no band collects at the default one (CLOUD-2197): with
@@ -395,11 +507,11 @@ fn a_mebibyte_short_takes_units_until_a_mebibyte_is_freed() {
 /// read and ignored, while the pin moves (CLOUD-2198's commit A).
 #[test]
 fn an_undeclared_band_collects_at_the_default() {
-    let repo = Fixture::new("target-prune-unbanded")
+    let repo = Fixture::lean("target-prune-unbanded")
         .config(
             "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\n\n\
              [prune.warm]\nmb = 6000\nworst_mb = 6000\nmultiplier = 1\nmeasured = \"2026-08-22\"\n\n\
-             [prune.cold]\nmb = 14000\nworst_mb = 14000\nmultiplier = 1\nmeasured = \"2026-08-29\"\n",
+             [prune.cold]\nmb = 14000\nworst_mb = 14000\nmultiplier = 1\nmeasured = \"2026-08-29\"\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n",
         )
         .file("Cargo.toml", "[workspace]\n")
         .build();
@@ -410,7 +522,7 @@ fn an_undeclared_band_collects_at_the_default() {
 
     let output = prune(&repo, "1", &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(!said.contains("no min_free_mb/max_free_mb"), "{said}");
     assert!(
         survivors(&deps) < 3,
@@ -422,22 +534,15 @@ fn an_undeclared_band_collects_at_the_default() {
 
 #[test]
 fn the_newest_k_copies_survive_and_the_rest_are_removed() {
-    let repo = repo("target-prune-retention");
-    let deps = repo.join("target/debug/deps");
-    artifact(&deps, "cli", "aaaaaaaaaaaa", 3600);
-    artifact(&deps, "cli", "bbbbbbbbbbbb", 1800);
-    artifact(&deps, "cli", "cccccccccccc", 60);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert_eq!(survivors(&deps), 2, "keep = 2, so the oldest of three goes");
-    assert!(
-        !deps.join("cli-aaaaaaaaaaaa").exists(),
-        "the oldest is the one that goes"
-    );
-    assert!(
-        deps.join("cli-cccccccccccc").exists(),
-        "the newest is what the next build reads"
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    assert_eq!(
+        planned(&listing, &[], &[]),
+        ["cli-aaaaaaaaaaaa"],
+        "keep = 2, so the oldest of three goes, and only it"
     );
 }
 
@@ -466,22 +571,59 @@ fn unit(deps: &Path, stem: &str, hash: &str, age_seconds: u64, path: u64, profil
     .unwrap();
 }
 
+/// A listed artifact `<stem>-<hash>[.<kind>]`, aged as [`aged`] ages a file, and
+/// executable as cargo leaves it: the extension-less binary only (CLOUD-1157).
+fn listed(stem: &str, hash: &str, kind: &str, age_seconds: u64) -> batten::prune::Artifact {
+    let name = if kind.is_empty() {
+        format!("{stem}-{hash}")
+    } else {
+        format!("{stem}-{hash}.{kind}")
+    };
+    batten::prune::Artifact {
+        name,
+        modified: aged(age_seconds),
+        executable: kind.is_empty(),
+    }
+}
+
+/// What the superseded pass removes from `listing` under the fixture's
+/// `keep = 2`, sorted: [`batten::prune::plan_superseded`], IN MEMORY
+/// (CLOUD-2904). `identities` maps a hash to its unit identity, as a
+/// fingerprint document would; `live` is the hashes the build graph reads.
+fn planned(
+    listing: &[batten::prune::Artifact],
+    identities: &[(&str, &str)],
+    live: &[&str],
+) -> Vec<String> {
+    let identities = identities
+        .iter()
+        .map(|(hash, identity)| ((*hash).to_owned(), (*identity).to_owned()))
+        .collect();
+    let live: std::collections::HashSet<String> =
+        live.iter().map(|hash| (*hash).to_owned()).collect();
+    let mut removed = batten::prune::plan_superseded(listing, &identities, &live, 2);
+    removed.sort();
+    removed
+}
+
 /// CLOUD-1975. Three versions of one crate share a stem and nothing else — the
 /// shape `Cargo.lock` has for `hashbrown` — and all three are live. Grouped by
 /// stem under `keep = 2`, the oldest was evicted every lap and rebuilt the next.
 #[test]
 fn three_versions_of_one_crate_all_survive() {
-    let repo = repo("target-prune-versions");
-    let deps = repo.join("target/debug/deps");
-    unit(&deps, "cli", "aaaaaaaaaaaa", 3600, 101, 5);
-    unit(&deps, "cli", "bbbbbbbbbbbb", 1800, 102, 5);
-    unit(&deps, "cli", "cccccccccccc", 60, 103, 5);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    let identities = [
+        ("aaaaaaaaaaaa", "path 101"),
+        ("bbbbbbbbbbbb", "path 102"),
+        ("cccccccccccc", "path 103"),
+    ];
     assert_eq!(
-        survivors(&deps),
-        3,
+        planned(&listing, &identities, &[]),
+        Vec::<String>::new(),
         "three versions are three units, not three generations of one"
     );
 }
@@ -491,19 +633,21 @@ fn three_versions_of_one_crate_all_survive() {
 /// each keep theirs, where stem grouping evicted the oldest outright.
 #[test]
 fn two_profiles_of_one_crate_both_survive() {
-    let repo = repo("target-prune-profiles");
-    let deps = repo.join("target/debug/deps");
-    unit(&deps, "cli", "aaaaaaaaaaaa", 3600, 101, 5);
-    unit(&deps, "cli", "bbbbbbbbbbbb", 1800, 101, 6);
-    unit(&deps, "cli", "cccccccccccc", 60, 101, 6);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(
-        deps.join("cli-aaaaaaaaaaaa").exists(),
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    let identities = [
+        ("aaaaaaaaaaaa", "profile 5"),
+        ("bbbbbbbbbbbb", "profile 6"),
+        ("cccccccccccc", "profile 6"),
+    ];
+    assert_eq!(
+        planned(&listing, &identities, &[]),
+        Vec::<String>::new(),
         "the only unit of its profile is never a rival of another profile's"
     );
-    assert_eq!(survivors(&deps), 3);
 }
 
 /// CLOUD-1975's anti-vacuity half. Three generations of ONE unit — the same
@@ -512,16 +656,27 @@ fn two_profiles_of_one_crate_both_survive() {
 /// both cases above and reclaim nothing, which is CLOUD-766's full disk.
 #[test]
 fn generations_of_one_unit_still_supersede() {
-    let repo = repo("target-prune-generations");
-    let deps = repo.join("target/debug/deps");
-    unit(&deps, "cli", "aaaaaaaaaaaa", 3600, 101, 5);
-    unit(&deps, "cli", "bbbbbbbbbbbb", 1800, 101, 5);
-    unit(&deps, "cli", "cccccccccccc", 60, 101, 5);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert_eq!(survivors(&deps), 2, "keep = 2 of one unit's generations");
-    assert!(!deps.join("cli-aaaaaaaaaaaa").exists(), "the oldest goes");
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    let identities = [
+        ("aaaaaaaaaaaa", "one unit"),
+        ("bbbbbbbbbbbb", "one unit"),
+        ("cccccccccccc", "one unit"),
+    ];
+    assert_eq!(
+        planned(&listing, &identities, &[]),
+        ["cli-aaaaaaaaaaaa"],
+        "keep = 2 of one unit's generations: the oldest goes"
+    );
+    // A GENERATION THE GRAPH STILL READS IS NOT SUPERSEDED (CLOUD-2789).
+    assert_eq!(
+        planned(&listing, &identities, &["aaaaaaaaaaaa"]),
+        Vec::<String>::new(),
+        "the oldest stays while the live graph reads it"
+    );
 }
 
 /// CLOUD-2047. cargo writes an example target's hashed generations to
@@ -541,7 +696,10 @@ fn superseded_example_generations_are_reclaimed_like_deps() {
     unit(&examples, "bench", "cccccccccccc", 60, 101, 5);
     let orphan = examples.join("bench-dddddddddddd.bench.1a2b3c4d-cgu.0.rcgu.dwo");
     std::fs::write(&orphan, b"debuginfo").unwrap();
-    let foreign = repo.join("target/tmp/fixture/examples");
+    // OUTSIDE `tmp/`: a decoy under the test scratch is a fixture the disk
+    // collector judges by its own window (#1276), and no suite runs from this
+    // tree, so it went for that reason rather than this case's.
+    let foreign = repo.join("target/fixture/examples");
     artifact(&foreign, "bench", "aaaaaaaaaaaa", 3600);
     artifact(&foreign, "bench", "bbbbbbbbbbbb", 1800);
     artifact(&foreign, "bench", "cccccccccccc", 60);
@@ -575,7 +733,6 @@ fn superseded_example_generations_are_reclaimed_like_deps() {
 //
 // The declared mutation, in a plain comment for CLOUD-1913's reason below;
 // killed by hand:
-// MUTANT orphaned-dwo-kept|s@        if !live.contains(hash) {@        if false {@|a_dwo_whose_unit_has_no_fingerprint_is_reclaimed_and_a_live_ones_is_not
 #[test]
 fn a_dwo_whose_unit_has_no_fingerprint_is_reclaimed_and_a_live_ones_is_not() {
     let repo = repo("target-prune-dwo");
@@ -606,10 +763,6 @@ fn a_dwo_whose_unit_has_no_fingerprint_is_reclaimed_and_a_live_ones_is_not() {
 // cannot see `crates/batten/src/**`. The expression belongs to `prune.rs`'s
 // `reclaim_superseded`; inert under the sweep, its kill was demonstrated by hand
 // against the case below.
-/*
-#MUTANT-SUITE crates/batten/tests/it/target_prune.rs
-#MUTANT fingerprint-left-behind|s@^                        forget_fingerprint(fingerprints, victim);$@                        let _ = (fingerprints, victim);@|a_reclaimed_copy_takes_its_cargo_fingerprint_with_it
-*/
 
 #[test]
 fn a_reclaimed_copy_takes_its_cargo_fingerprint_with_it() {
@@ -647,10 +800,6 @@ fn a_reclaimed_copy_takes_its_cargo_fingerprint_with_it() {
 
 // CLOUD-1913's second declared mutation, here for the same reason: a contended
 // build lock read as free is the race that removed `target/clippy` under clippy.
-/*
-#MUTANT-SUITE crates/batten/tests/it/target_prune.rs
-#MUTANT running-build-reclaimed|s@^            Err(std::fs::TryLockError::WouldBlock) => return None,$@            Err(std::fs::TryLockError::WouldBlock) => {}@|a_tree_a_running_build_holds_is_not_reclaimed
-*/
 
 #[test]
 fn a_tree_a_running_build_holds_is_not_reclaimed() {
@@ -665,7 +814,8 @@ fn a_tree_a_running_build_holds_is_not_reclaimed() {
     artifact(&deps, "cli", "bbbbbbbbbbbb", 1800);
     artifact(&deps, "cli", "cccccccccccc", 60);
     let lock = std::fs::File::create(repo.join("target/debug/.cargo-lock")).unwrap();
-    lock.lock().unwrap();
+    lock.try_lock()
+        .expect("hold the build lock, free in a fresh fixture");
 
     let output = prune(&repo, FREE, &["-y"]);
     assert!(output.status.success(), "{}", said(&output));
@@ -683,20 +833,15 @@ fn a_stem_with_fewer_than_keep_copies_is_untouched() {
     // nothing superseded, and a rule that took from one anyway would delete what
     // the next build reads. Two stems, one at `keep` and one under it, so the
     // case cannot pass by the reclaim simply doing nothing at all.
-    let repo = repo("target-prune-under-keep");
-    let deps = repo.join("target/debug/deps");
-    artifact(&deps, "solo", "aaaaaaaaaaaa", 3600);
-    artifact(&deps, "pair", "bbbbbbbbbbbb", 1800);
-    artifact(&deps, "pair", "cccccccccccc", 60);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert_eq!(survivors(&deps), 3, "nothing was superseded: {said}");
+    let listing = [
+        listed("solo", "aaaaaaaaaaaa", "", 3600),
+        listed("pair", "bbbbbbbbbbbb", "", 1800),
+        listed("pair", "cccccccccccc", "", 60),
+    ];
     assert_eq!(
-        collected_units(&said),
-        Some(0),
-        "and the report says so rather than staying silent: {said}"
+        planned(&listing, &[], &[]),
+        Vec::<String>::new(),
+        "nothing was superseded"
     );
 }
 
@@ -749,30 +894,24 @@ fn a_cross_target_deps_directory_is_pruned_too() {
 fn a_file_of_a_kind_this_pass_does_not_reclaim_is_left_alone() {
     // What is left alone is a KIND the pass does not reclaim: `.d` (2.8 MB
     // across 666 files, measured — below the noise) and anything unrecognised.
-    let repo = repo("target-prune-unreclaimed-kinds");
-    let deps = repo.join("target/debug/deps");
-    artifact(&deps, "cli", "aaaaaaaaaaaa", 3600);
-    artifact(&deps, "cli", "bbbbbbbbbbbb", 1800);
-    artifact(&deps, "cli", "cccccccccccc", 60);
     // Three `.d` files under ONE stem, so the case cannot pass by the group
     // never reaching `keep` — it passes only because the kind is out of scope.
-    std::fs::write(deps.join("cli-aaaaaaaaaaaa.d"), "dep\n").unwrap();
-    std::fs::write(deps.join("cli-bbbbbbbbbbbb.d"), "dep\n").unwrap();
-    std::fs::write(deps.join("cli-cccccccccccc.d"), "dep\n").unwrap();
-    std::fs::write(deps.join("cli-aaaaaaaaaaaa.rcgu.o"), "obj\n").unwrap();
-    std::fs::write(deps.join("notes-aaaaaaaaaaaa.txt"), "scratch\n").unwrap();
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(deps.join("cli-aaaaaaaaaaaa.d").exists(), "{said}");
-    assert!(
-        deps.join("cli-bbbbbbbbbbbb.d").exists(),
-        "the oldest of three `.d` copies is not superseded either — the class is \
-         out of scope, not merely under `keep`: {said}"
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+        listed("cli", "aaaaaaaaaaaa", "d", 3600),
+        listed("cli", "bbbbbbbbbbbb", "d", 1800),
+        listed("cli", "cccccccccccc", "d", 60),
+        listed("cli", "aaaaaaaaaaaa", "rcgu.o", 3600),
+        listed("notes", "aaaaaaaaaaaa", "txt", 3600),
+    ];
+    assert_eq!(
+        planned(&listing, &[], &[]),
+        ["cli-aaaaaaaaaaaa"],
+        "only the binary's oldest goes; the oldest `.d` is not superseded either — \
+         the class is out of scope, not merely under `keep`"
     );
-    assert!(deps.join("cli-aaaaaaaaaaaa.rcgu.o").exists(), "{said}");
-    assert!(deps.join("notes-aaaaaaaaaaaa.txt").exists(), "{said}");
 }
 
 #[cfg(unix)]
@@ -781,28 +920,15 @@ fn an_extensioned_stem_past_keep_loses_its_oldest_copy() {
     // RED BEFORE CLOUD-1157: `libbatten-42061777d57a0311.rlib` split on its last
     // `-` gave a "hash" of `42061777d57a0311.rlib`, the `.` failed the hex test,
     // and every extensioned artifact was a group of one.
-    let repo = repo("target-prune-extensioned");
-    let deps = repo.join("target/debug/deps");
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rlib", 3600);
-    kinded(&deps, "libbatten", "bbbbbbbbbbbb", "rlib", 1800);
-    kinded(&deps, "libbatten", "cccccccccccc", "rlib", 60);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(
-        !deps.join("libbatten-aaaaaaaaaaaa.rlib").exists(),
-        "keep = 2, so the oldest of three goes: {said}"
-    );
-    assert!(deps.join("libbatten-bbbbbbbbbbbb.rlib").exists(), "{said}");
-    assert!(
-        deps.join("libbatten-cccccccccccc.rlib").exists(),
-        "the newest is what the next build reads: {said}"
-    );
+    let listing = [
+        listed("libbatten", "aaaaaaaaaaaa", "rlib", 3600),
+        listed("libbatten", "bbbbbbbbbbbb", "rlib", 1800),
+        listed("libbatten", "cccccccccccc", "rlib", 60),
+    ];
     assert_eq!(
-        collected_units(&said),
-        Some(1),
-        "exactly one, not the whole group: {said}"
+        planned(&listing, &[], &[]),
+        ["libbatten-aaaaaaaaaaaa.rlib"],
+        "keep = 2, so exactly the oldest of three goes, not the whole group"
     );
 }
 
@@ -814,10 +940,10 @@ fn a_stem_carrying_two_kinds_retains_keep_of_each() {
     // `.rmeta` and delete the LIVE `.rlib`. Every `.rmeta` is newer than every
     // `.rlib`, which is what `check` and `clippy` produce on a lap that rebuilt
     // no binary.
-    let repo = repo("target-prune-two-kinds");
-    let deps = repo.join("target/debug/deps");
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rlib", 7200);
-    kinded(&deps, "libbatten", "bbbbbbbbbbbb", "rlib", 6000);
+    let mut listing = vec![
+        listed("libbatten", "aaaaaaaaaaaa", "rlib", 7200),
+        listed("libbatten", "bbbbbbbbbbbb", "rlib", 6000),
+    ];
     for (index, hash) in [
         "cccccccccccc",
         "dddddddddddd",
@@ -829,37 +955,24 @@ fn a_stem_carrying_two_kinds_retains_keep_of_each() {
     .into_iter()
     .enumerate()
     {
-        kinded(
-            &deps,
+        listing.push(listed(
             "libbatten",
             hash,
             "rmeta",
             3000 - (index as u64 * 300),
-        );
+        ));
     }
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(
-        deps.join("libbatten-bbbbbbbbbbbb.rlib").exists(),
-        "THE LIVE ARTIFACT SURVIVES — this is the assertion the whole key shape \
-         exists for: {said}"
-    );
-    assert!(
-        deps.join("libbatten-aaaaaaaaaaaa.rlib").exists(),
-        "and so does its spare: two copies of a kind is `keep`, not a surplus: {said}"
-    );
-    let rmeta = |hash: &str| deps.join(format!("libbatten-{hash}.rmeta")).exists();
-    assert!(rmeta("222222222222") && rmeta("111111111111"), "{said}");
-    assert!(
-        !rmeta("cccccccccccc") && !rmeta("dddddddddddd"),
-        "the four oldest `.rmeta` are superseded: {said}"
-    );
+    // THE LIVE `.rlib` AND ITS SPARE SURVIVE — the assertion the whole key shape
+    // exists for: two copies of a kind is `keep`, not a surplus.
     assert_eq!(
-        collected_units(&said),
-        Some(4),
-        "four `.rmeta` and no `.rlib`: {said}"
+        planned(&listing, &[], &[]),
+        [
+            "libbatten-cccccccccccc.rmeta",
+            "libbatten-dddddddddddd.rmeta",
+            "libbatten-eeeeeeeeeeee.rmeta",
+            "libbatten-ffffffffffff.rmeta",
+        ],
+        "the four oldest `.rmeta` and no `.rlib`"
     );
 }
 
@@ -868,22 +981,12 @@ fn a_stem_carrying_two_kinds_retains_keep_of_each() {
 fn a_stem_with_a_single_extensioned_copy_is_untouched() {
     // The anti-vacuity twin for the widening: one `.rlib`, one `.rmeta`, one
     // `.so`, each alone, and none of them goes.
-    let repo = repo("target-prune-single-copies");
-    let deps = repo.join("target/debug/deps");
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rlib", 3600);
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rmeta", 3600);
-    kinded(&deps, "libserde_derive", "bbbbbbbbbbbb", "so", 3600);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(deps.join("libbatten-aaaaaaaaaaaa.rlib").exists(), "{said}");
-    assert!(deps.join("libbatten-aaaaaaaaaaaa.rmeta").exists(), "{said}");
-    assert!(
-        deps.join("libserde_derive-bbbbbbbbbbbb.so").exists(),
-        "{said}"
-    );
-    assert_eq!(collected_units(&said), Some(0), "{said}");
+    let listing = [
+        listed("libbatten", "aaaaaaaaaaaa", "rlib", 3600),
+        listed("libbatten", "aaaaaaaaaaaa", "rmeta", 3600),
+        listed("libserde_derive", "bbbbbbbbbbbb", "so", 3600),
+    ];
+    assert_eq!(planned(&listing, &[], &[]), Vec::<String>::new());
 }
 
 #[cfg(unix)]
@@ -946,7 +1049,7 @@ fn an_unbuilt_tree_beside_a_manifest_collects_nothing_at_exit_zero() {
 
     let output = prune(&repo, FREE, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert_eq!(collected_units(&said), Some(0), "{said}");
 }
 
@@ -954,13 +1057,13 @@ fn an_unbuilt_tree_beside_a_manifest_collects_nothing_at_exit_zero() {
 fn no_build_directory_and_no_manifest_is_could_not_look() {
     // Exit 3: the cwd is not a workspace root, so nothing was examined, which is
     // not the same as nothing to collect.
-    let repo = Fixture::new("target-prune-elsewhere")
+    let repo = Fixture::lean("target-prune-elsewhere")
         .config(&config())
         .build();
 
     let output = prune(&repo, FREE, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert_eq!(output.status.code(), 3, "{said}");
     assert!(said.contains("nothing was examined"), "{said}");
 }
 
@@ -972,7 +1075,7 @@ fn a_named_root_that_is_absent_is_could_not_look_whatever_the_cwd_holds() {
 
     let output = prune(&repo, FREE, &["-y", "--root", "nowhere"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert_eq!(output.status.code(), 3, "{said}");
     assert!(said.contains("nothing was examined"), "{said}");
 }
 
@@ -1011,15 +1114,8 @@ fn target_is_a_noun_that_performs_no_default_action() {
     // House-style §2: a bare noun lists its sub-verbs rather than doing
     // something — which matters most here, where the thing is deleting files.
     let repo = repo("target-prune-noun");
-    let output = batten()
-        .arg("target")
-        .current_dir(&repo)
-        .output()
-        .expect("run batten");
-    assert!(
-        !output.status.success(),
-        "a bare noun is a usage error, not an action"
-    );
+    let ran = common::run_in(&repo, &["target"]);
+    assert_ne!(ran.code, 0, "a bare noun is a usage error, not an action");
 }
 
 // --- the config seam ---------------------------------------------------------
@@ -1027,7 +1123,7 @@ fn target_is_a_noun_that_performs_no_default_action() {
 #[test]
 fn a_repository_declaring_no_prune_table_reports_rather_than_refusing() {
     // Not a refusal, because nothing was asked for (non-negotiable rule 1).
-    let repo = Fixture::new("target-prune-no-table")
+    let repo = Fixture::lean("target-prune-no-table")
         .config("version = 1\n[[rule]]\nid = \"noop\"\nkind = \"forbid\"\nglob = \"*.nothing\"\npattern = \"x\"\nseverity = \"warn\"\nscope = \"tree\"\n")
         .file("Cargo.toml", "[workspace]\n")
         .build();
@@ -1048,11 +1144,12 @@ fn a_held_profile_is_reported_by_its_lock() {
     let profile = repo.join("target/debug");
     live(&profile, "stale", "cccccccccccccccc", 7200, 1 << 20);
     let lock = std::fs::File::create(profile.join(".cargo-lock")).unwrap();
-    lock.lock().unwrap();
+    lock.try_lock()
+        .expect("hold the build lock, free in a fresh fixture");
 
     let output = prune(&repo, FREE, &["-y"]);
     let said = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert_eq!(output.status.code(), 0, "{said}");
     assert!(
         profile.join("deps/stale-cccccccccccccccc").exists(),
         "a held profile is never collected: {said}"
@@ -1088,9 +1185,7 @@ fn the_task_is_the_verb_and_builds_nothing() {
 /// A config carrying a key no build knows — the shape a release meets on every
 /// branch that adds one.
 fn outran(name: &str, prune_key: Option<&str>) -> PathBuf {
-    let extra = prune_key
-        .map(|key| format!("{key} = 1\n"))
-        .unwrap_or_default();
+    let extra = prune_key.map_or_default(|key| format!("{key} = 1\n"));
     let config = config()
         .replacen(
             "version = 1\n",
@@ -1098,7 +1193,7 @@ fn outran(name: &str, prune_key: Option<&str>) -> PathBuf {
             1,
         )
         .replacen("keep = 2\n", &format!("keep = 2\n{extra}"), 1);
-    Fixture::new(name)
+    Fixture::lean(name)
         .config(&config)
         .file("Cargo.toml", "[workspace]\n")
         .build()

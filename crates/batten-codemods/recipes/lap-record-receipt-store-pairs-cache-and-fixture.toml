@@ -1,0 +1,17 @@
+requires = "^1.9"
+summary = "The receipt store's publish and pull paths take the run's parse cache paired with its forge fixture, under clippy's argument limit (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "attempt",
+    "publish",
+    "publish_batch",
+    "publish_mutate",
+    "publish_with",
+    "pull",
+  ], pair = [
+    "cache",
+    "fixture",
+  ] },
+]

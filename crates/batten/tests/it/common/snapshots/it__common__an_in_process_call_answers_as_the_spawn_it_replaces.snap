@@ -1,0 +1,5 @@
+---
+source: crates/batten/tests/it/common/mod.rs
+expression: "format!(\"adjudicate a read-only call: exit {:?}\\n{}\", spawned.status.code(),\nstdout(&spawned))"
+---
+adjudicate a read-only call: exit Some(0)

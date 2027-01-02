@@ -1,0 +1,83 @@
+requires = "^1.21"
+summary = "The session-setup record lives under the run's state root, never the process's (CLOUD-2904 AU30): `session_setup`'s readers and writers take the run's environment, every caller in the module hands its own"
+edition = "2024"
+roots = ["crates/batten/src/session_setup.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "dir_of",
+    "dir",
+    "payload_path",
+    "started",
+    "prepare",
+    "fields",
+    "state",
+    "installed",
+    "record_parent",
+    "parent_record",
+    "run",
+    "install",
+    "surface",
+    "left",
+    "owes_task",
+    "read_parent",
+    "spooled_session",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "host_env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn state(files: &dyn Files, git_dir: &Path) -> Option<State> {
+    let note = "dir(git_dir)";
+    let path = dir(git_dir).join(STATE);
+    worker.state(files);
+    None
+}
+fn dir(git_dir: &Path) -> PathBuf {
+    dir_of(git_dir)
+}
+pub fn dir_of(git_dir: &Path) -> PathBuf {
+    git_dir.to_owned()
+}
+"""
+after = """
+pub fn state(host_env: &batten_ambient::host::HostEnv, files: &dyn Files, git_dir: &Path) -> Option<State> {
+    let note = "dir(git_dir)";
+    let path = dir(host_env, git_dir).join(STATE);
+    worker.state(files);
+    None
+}
+fn dir(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathBuf {
+    dir_of(host_env, git_dir)
+}
+pub fn dir_of(host_env: &batten_ambient::host::HostEnv, git_dir: &Path) -> PathBuf {
+    git_dir.to_owned()
+}
+"""
+
+[[fixtures]]
+before = """
+#[cfg(test)]
+mod tests {
+    fn left(files: &dyn Files, git_dir: &Path) {
+        files.create_dir_all_at(dir(git_dir));
+    }
+    #[test]
+    fn case() {
+        left(files, git);
+        assert!(dir(git).exists());
+    }
+}
+"""
+after = """
+#[cfg(test)]
+mod tests {
+    fn left(host_env: &batten_ambient::host::HostEnv, files: &dyn Files, git_dir: &Path) {
+        files.create_dir_all_at(dir(host_env, git_dir));
+    }
+    #[test]
+    fn case() {
+        left(&batten_ambient::host::HostEnv::default().sealed(), files, git);
+        assert!(dir(&batten_ambient::host::HostEnv::default().sealed(), git).exists());
+    }
+}
+"""

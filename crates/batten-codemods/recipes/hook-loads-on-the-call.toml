@@ -1,0 +1,74 @@
+requires = "^1.3"
+summary = "The hook call's memo is a value the call owns and hands down (AU26), not a process-wide slot: every function from the four readers up to `dispatch_envelope` takes `loads: &HookLoads`, so two calls in one process never read each other's loads"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "capture_budget",
+    "hook_table",
+    "load_hook_config",
+    "load_policy_tables",
+    "capture_response",
+    "record_absent_response",
+    "result_bound",
+    "bound_result",
+    "dispatch_handlers",
+    "fire_actions",
+    "stop_handler_advice",
+    "hook_config_or_floor",
+    "record_agent_fact",
+    "record_mints",
+    "replay_mints",
+    "write_records_for",
+    "record_post_tool",
+    "handle_unless_floored",
+    "config_for_dispatch",
+    "resolve_backgrounded",
+    "note_session_read",
+    "spills_within_bound",
+    "stop_nudges",
+    "write_records",
+    "post_tool",
+    "rewrite_post_tool",
+    "fill_turn_advice",
+    "settle_envelope",
+    "dispatch_envelope",
+    "intake_one",
+    "forge_round",
+    "HookLoads::capture",
+    "HookLoads::keep_capture",
+    "HookLoads::recall",
+    "HookLoads::recall_any",
+    "HookLoads::harness",
+    "HookLoads::resolve",
+    "HookLoads::keep",
+  ], param = "loads: &HookLoads", arg = "loads", test_arg = "&HookLoads::off()" },
+  { primitive = "drop-leading-argument", functions = [
+    "replace_bulk",
+  ], only = [
+    "loads: &HookLoads",
+    "loads",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "intake_one",
+    "dispatch_envelope",
+  ], pair = [
+    "loads",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "fill_turn_advice",
+  ], pair = [
+    "loads",
+    "policy",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "handle_unless_floored",
+  ], pair = [
+    "loads",
+    "floored",
+  ] },
+]
+fixtures = [
+  { before = "fn capture_budget() -> u8 { if let Some(k) = HookLoads::capture() { return k; } 0 }\nfn post_tool(a: u8) { let s = \"capture_budget()\"; let n = capture_budget(); let m = x.capture_budget(); }\n#[test]\nfn t() { let n = capture_budget(); }\n", after = "fn capture_budget(loads: &HookLoads) -> u8 { if let Some(k) = HookLoads::capture(loads) { return k; } 0 }\nfn post_tool(loads: &HookLoads, a: u8) { let s = \"capture_budget()\"; let n = capture_budget(loads); let m = x.capture_budget(); }\n#[test]\nfn t() { let n = capture_budget(&HookLoads::off()); }\n" },
+]

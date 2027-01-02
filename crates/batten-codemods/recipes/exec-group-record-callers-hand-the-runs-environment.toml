@@ -1,0 +1,87 @@
+requires = "^1.22"
+summary = "Callers of a run's process-group records hand the run's environment (CLOUD-2904 AU30): every holder of the run's cache `cache.env()`, the race's winning arm the environment its `Arms` carry, an orphaned step run's ending the one its lock check holds"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-struct-field", ty = "Arms", after = "bell", field = "env", value = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "add-leading-argument", functions = [
+    "crate::exec::cancel_owned_group",
+    "crate::exec::clear_cancel",
+    "crate::exec::recorded_group",
+    "crate::exec::hold",
+    "exec::hold",
+    "end_orphaned_run",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::exec::cancel_owned_group",
+  ], from = [
+    "&cache.env()",
+  ], to = "arms.env", within = [
+    "win",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::exec::recorded_group",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "end_orphaned_run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn verify_raced(cache: &ParseCache, owner: &Path) {
+    let note = "crate::exec::clear_cancel(&owner)";
+    crate::exec::clear_cancel(&owner);
+}
+fn win(root: &Path, arms: &Arms<'_>) {
+    let reclaimed = crate::exec::cancel_owned_group(root);
+}
+fn step_lock_ending(cache: &ParseCache, root: &Path) {
+    end_orphaned_run(root, 7, probe);
+}
+fn end_orphaned_run(root: &Path, holder: u32, probe: File) {
+    if let Some((record, pgid)) = crate::exec::recorded_group(root, holder) {}
+    let kept = other::exec::hold(None);
+}
+fn a_case(stop: &AtomicBool) {
+    let note = "Arms { raced, cancelled, stop, bell }";
+    let arms = Arms {
+        raced,
+        cancelled,
+        stop: &stop,
+        bell: &Bell::default(),
+    };
+}
+"""
+after = """
+fn verify_raced(cache: &ParseCache, owner: &Path) {
+    let note = "crate::exec::clear_cancel(&owner)";
+    crate::exec::clear_cancel(&cache.env(), &owner);
+}
+fn win(root: &Path, arms: &Arms<'_>) {
+    let reclaimed = crate::exec::cancel_owned_group(arms.env, root);
+}
+fn step_lock_ending(cache: &ParseCache, root: &Path) {
+    end_orphaned_run(&cache.env(), root, 7, probe);
+}
+fn end_orphaned_run(env: &batten_ambient::host::HostEnv, root: &Path, holder: u32, probe: File) {
+    if let Some((record, pgid)) = crate::exec::recorded_group(env, root, holder) {}
+    let kept = other::exec::hold(None);
+}
+fn a_case(stop: &AtomicBool) {
+    let note = "Arms { raced, cancelled, stop, bell }";
+    let arms = Arms {
+        raced,
+        cancelled,
+        stop: &stop,
+        bell: &Bell::default(),
+        env: &batten_ambient::host::HostEnv::default(),
+    };
+}
+"""

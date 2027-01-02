@@ -62,12 +62,10 @@ fn workflow(targets: &[&str]) -> String {
     format!("jobs:\n  build:\n    strategy:\n      matrix:\n        include:\n{legs}")
 }
 
-/// A workflow building every target the generated bootstrap serves, plus the
-/// Windows zip leg it never does — the shape of the real release matrix.
+/// A workflow building every target the generated bootstrap serves, the Windows
+/// zip leg among them — the shape of the real release matrix.
 fn agreeing_workflow() -> String {
-    let mut targets: Vec<&str> = batten::install::TARGETS.to_vec();
-    targets.push("x86_64-pc-windows-msvc");
-    workflow(&targets)
+    workflow(batten::install::TARGETS)
 }
 
 /// A manifest whose template resolves to what `dist` names: `name-vVERSION-TARGET`.
@@ -78,7 +76,7 @@ name = "batten"
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }-{ target }{ archive-suffix }"
 pkg-fmt = "tgz"
 
-[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+[package.metadata.binstall.overrides.x86_64-pc-windows-gnu]
 pkg-fmt = "zip"
 "#;
 
@@ -114,7 +112,9 @@ fn fixture(name: &str, workflow: &str) -> PathBuf {
 fn run(repo: &Path) -> Output {
     let mut command = batten();
     command.current_dir(repo).args(["release", "install"]);
-    command.output().expect("run batten release install")
+    command
+        .streamed_output()
+        .expect("run batten release install")
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn the_retired_program_is_gone_and_its_task_name_survives() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     assert!(
         tasks.contains(r#"[tasks."install-check"]"#),
         "the task name four callers depend on is declared rather than auto-discovered"
@@ -257,9 +257,19 @@ fn the_retired_program_is_gone_and_its_task_name_survives() {
         tasks.contains("release install"),
         "and it calls the successor"
     );
-    let gate = std::fs::read_to_string(root.join("hk.pkl")).expect("hk.pkl");
+    let gate = batten::fsio::stream::source_text(root.join("hk.pkl")).expect("hk.pkl");
+    // CLOUD-2974: hk runs the `install-check` row, which runs the successor.
     assert!(
-        gate.contains("mise run install-check"),
+        gate.contains("mise run install-check") || gate.contains("step run install-check"),
         "hk's gate still names a task that exists"
+    );
+    assert!(
+        crate::common::task_commands("install-check")
+            .iter()
+            .any(|command| command.contains("release install"))
+            || batten::fsio::stream::source_text(root.join("batten.toml"))
+                .expect("batten.toml")
+                .contains(r#"run = ["batten", "release", "install"]"#),
+        "the gate's install-check calls the successor"
     );
 }

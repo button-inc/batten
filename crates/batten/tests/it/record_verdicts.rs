@@ -38,7 +38,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{git_in, init_repo, scratch, stderr, stdout, write};
+use common::{init_repo, scratch, stderr, stdout, write};
 
 /// The repository the fixture forge answers for.
 const REPO: &str = "acme/widgets";
@@ -51,8 +51,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(&format!("record-verdicts-{name}"));
     init_repo(&dir);
     write(&dir, "batten.toml", "version = 1\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "a commit to grade"]);
+    crate::common::commit_all(&dir, "a commit to grade");
     (dir, scratch(&format!("record-verdicts-{name}-forge")))
 }
 
@@ -106,13 +105,14 @@ fn fetch(dir: &Path, forge: &Path, fanin: Option<&str>) -> Output {
     if let Some(fanin) = fanin {
         command.args(["--fanin", fanin]);
     }
-    command.output().expect("the compiled binary runs")
+    command.streamed_output().expect("the compiled binary runs")
 }
 
 /// The forge record for HEAD, or `None` where nothing was written.
 fn recorded(dir: &Path) -> Option<String> {
-    let sha = git_in(dir, &["rev-parse", "HEAD"]);
-    std::fs::read_to_string(batten::forge::record_path(&dir.join(".git"), sha.trim())).ok()
+    let sha = crate::common::head(dir);
+    batten::fsio::stream::source_text(batten::forge::record_path(&dir.join(".git"), sha.trim()))
+        .ok()
 }
 
 fn said(out: &Output) -> String {
@@ -214,7 +214,7 @@ fn validating(name: &str, run: &str) -> PathBuf {
     write(
         &dir,
         "validator-verdict-clean.rego",
-        &std::fs::read_to_string(common::at_root("policy/validator-verdict-clean.rego"))
+        &batten::fsio::stream::source_text(common::at_root("policy/validator-verdict-clean.rego"))
             .expect("the shipped module"),
     );
     dir
@@ -226,13 +226,13 @@ fn validated(dir: &Path) -> (Output, Option<String>) {
     command
         .args(["record", "validate", "config-validator"])
         .current_dir(dir);
-    let out = command.output().expect("the compiled binary runs");
+    let out = command.streamed_output().expect("the compiled binary runs");
     let store = dir.join(".git").join("batten-tools");
     let body = std::fs::read_dir(&store).ok().and_then(|entries| {
         entries
             .filter_map(Result::ok)
             .find(|entry| entry.path().is_file())
-            .and_then(|entry| std::fs::read_to_string(entry.path()).ok())
+            .and_then(|entry| batten::fsio::stream::source_text(entry.path()).ok())
     });
     (out, body)
 }
@@ -261,7 +261,7 @@ fn a_moved_argv_is_asked_again_over_the_same_bytes() {
     let dir = validating("receipt-argv", r#"["mkdir", "asked"]"#);
     let (first, _) = validated(&dir);
     assert_eq!(first.status.code(), Some(0), "{}", said(&first));
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    let config = batten::fsio::stream::source_text(dir.join("batten.toml")).expect("the config");
     write(
         &dir,
         "batten.toml",
@@ -375,6 +375,6 @@ fn a_qualifier_without_fetch_is_a_usage_error() {
     command
         .args(["record", "forge", "HEAD", "--fanin", "final"])
         .current_dir(&dir);
-    let refused = command.output().expect("the compiled binary runs");
+    let refused = command.streamed_output().expect("the compiled binary runs");
     assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
 }

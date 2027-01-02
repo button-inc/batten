@@ -24,11 +24,11 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn exec(dir: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .arg("exec")
         .args(args)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten exec")
 }
 
@@ -45,7 +45,7 @@ fn carrying(marker: &str) -> Vec<String> {
                 .all(|b| b.is_ascii_digit())
         })
         .filter(|entry| {
-            std::fs::read(entry.path().join("cmdline"))
+            batten::fsio::stream::source_bytes(entry.path().join("cmdline"))
                 .is_ok_and(|line| String::from_utf8_lossy(&line).contains(marker))
         })
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -74,23 +74,24 @@ fn a_teed_child_is_reaped_when_its_output_cannot_be_written() {
         .join("captures");
     std::fs::create_dir_all(&captures).expect("create the capture store");
     std::fs::write(captures.join("live"), "not a directory").expect("block the spool");
-    // A duration no other process carries, so `sleep`'s own argv is the marker.
-    let marker = format!("3599.{}", std::process::id());
+    // A `$0` no other process carries, so the child's own argv is the marker.
+    // It spins on a builtin WHILE THIS TEST PROCESS LIVES (`kill -0` sends
+    // nothing), so it needs no clock to run long and cannot outlive the case
+    // however the case ends (CLOUD-2789).
+    let marker = format!("exec-reap-marker.{}", std::process::id());
+    let spin = format!(
+        "while kill -0 {} 2>/dev/null; do :; done",
+        std::process::id()
+    );
     let output = common::batten()
-        .args(["exec", "--", "sleep", &marker])
+        .args(["exec", "--", "sh", "-c", &spin, &marker])
         .current_dir(&dir)
         .state_dir(&data)
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     let survivors = carrying(&marker);
     for pid in &survivors {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: a survivor the case found is ended so a red run leaks no process"
-        )]
-        let _ = std::process::Command::new("kill")
-            .args(["-9", pid])
-            .status();
+        let _ = crate::common::kill(["-9", pid]).status();
     }
     assert_ne!(
         output.status.code(),
@@ -101,6 +102,57 @@ fn a_teed_child_is_reaped_when_its_output_cannot_be_written() {
     assert!(
         survivors.is_empty(),
         "exec returned its error and left {survivors:?} running"
+    );
+}
+
+/// A CHILD'S OUTPUT IS KEPT ON THE RUN'S FILESYSTEM (CLOUD-2904 AU31), end to
+/// end through `exec` and `capture show`: read back from the filesystem the run
+/// carried, and unknown to a run on the host's disk.
+#[test]
+fn a_childs_output_is_spooled_and_sealed_on_the_runs_filesystem() {
+    use batten::fsio::files::FilesAt as _;
+
+    let dir = repo("output-in-memory");
+    let files = batten::fsio::memory::Memory::new();
+    files
+        .create_dir_all_at(&dir)
+        .expect("the fixture directory is in the store");
+    // The run reads its authority at the relative `./batten.toml` (task 58).
+    for at in [dir.join("batten.toml"), PathBuf::from("batten.toml")] {
+        files
+            .replace_at(at, "version = 1\n")
+            .expect("the config is in the store");
+    }
+    let run = |args: &[&str]| {
+        common::run_in_entry(
+            &dir,
+            args,
+            batten::Entry::in_process().with_files(std::sync::Arc::new(files.clone())),
+        )
+    };
+    let ran = run(&["exec", "--", "sh", "-c", "echo spooled in memory"]);
+    assert_eq!(Some(ran.code), Some(0), "{}", ran.err);
+
+    // The handle the content has, asked of a store of its own.
+    let handle = batten::capture::store(
+        &batten::run_cache::ParseCache::off(),
+        &batten::fsio::memory::Memory::new(),
+        &dir,
+        batten::capture::Stream::Stdout,
+        b"spooled in memory\n",
+    )
+    .expect("name the content")
+    .handle();
+    let shown = run(&["capture", "show", &handle, "--raw"]);
+    assert_eq!(Some(shown.code), Some(0), "{}", shown.err);
+    assert_eq!(shown.out, "spooled in memory\n");
+
+    let on_disk = common::run_in(&dir, &["capture", "show", &handle, "--raw"]);
+    assert_ne!(
+        Some(on_disk.code),
+        Some(0),
+        "the host's disk holds the capture: {}",
+        on_disk.out
     );
 }
 

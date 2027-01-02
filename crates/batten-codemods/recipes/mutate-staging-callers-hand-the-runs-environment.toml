@@ -1,0 +1,58 @@
+requires = "^1.22"
+summary = "Callers of a sweep's in-diff patch in other modules hand the run's environment: `mutate_scope` takes it from the environment `run_mutate_cargo` binds from its cache (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mutate::write_change",
+    "mutate::in_diff_patch",
+    "batten::mutate::in_diff_patch",
+    "mutate_scope",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "mutate::write_change",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "mutate_scope",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "mutate_scope",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&env", within = [
+    "run_mutate_cargo",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn mutate_scope(root: &Path) -> Result<()> {
+    let note = "mutate::write_change(root)";
+    mutate::write_change(root)
+}
+fn run_mutate_cargo(cache: &config::ParseCache, root: &Path) -> Result<()> {
+    let env = cache.env();
+    mutate_scope(root)
+}
+fn elsewhere(root: &Path) -> Result<()> {
+    mutate::write_change(root)
+}
+"""
+after = """
+fn mutate_scope(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<()> {
+    let note = "mutate::write_change(root)";
+    mutate::write_change(env, root)
+}
+fn run_mutate_cargo(cache: &config::ParseCache, root: &Path) -> Result<()> {
+    let env = cache.env();
+    mutate_scope(&env, root)
+}
+fn elsewhere(root: &Path) -> Result<()> {
+    mutate::write_change(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

@@ -1,0 +1,24 @@
+error[E0080]: evaluation panicked: token_enum!: a token is declared twice
+ --> tests/compile_fail/a_token_declared_twice.rs
+  |
+  | / batten_facts::token_enum! {
+  | |     #[derive(Clone, Copy)]
+  | |     pub enum Gate by as_str {
+  | |         First => "gate run twice",
+... |
+  | | }
+  | |_^ evaluation of `_` failed inside this call
+  |
+note: inside `batten_facts::token_enum::assert_unique`
+ --> $RUST/core/src/panic.rs
+  |
+  |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: $WORKSPACE/crates/batten-facts/src/token_enum.rs
+  |
+  | /             assert!(
+  | |                 !same(tokens[i], tokens[j]),
+  | |                 "token_enum!: a token is declared twice"
+  | |             );
+  | |_____________- in this macro invocation

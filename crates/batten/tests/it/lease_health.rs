@@ -28,12 +28,12 @@
 //! Giving the verb a body-injection lever to close that gap was considered and
 //! not done: it would be a second route to a verdict, present in every shipped
 //! binary, whose only consumer is a test — which is the shape
-//! `crates/batten/src/rest.rs`'s fixture seam is scoped to a client for
+//! `crates/batten-base/src/rest.rs`'s fixture seam is scoped to a client for
 //! deliberately. The exit-code mapping over all four `Health` arms is asserted
 //! instead where it lives, in `lib.rs`'s own module.
 
-// carried: mise-tasks/land-lock-check.sh crates/batten/src/lease.rs kind:mechanism crates/batten/tests/it/lease_health.rs runs:batten+lease+check
-// carried: tests/land-lock-check.bats crates/batten/src/lease.rs kind:mechanism crates/batten/tests/it/lease_health.rs
+// carried: mise-tasks/land-lock-check.sh crates/batten-core/src/lease.rs kind:mechanism crates/batten/tests/it/lease_health.rs runs:batten+lease+check
+// carried: tests/land-lock-check.bats crates/batten-core/src/lease.rs kind:mechanism crates/batten/tests/it/lease_health.rs
 
 //! # RETIREMENT LEDGER — `tests/land-lock-check.bats`, 17 cases
 //!
@@ -47,21 +47,21 @@
 //! no remote, no clock and no fixture. That is a BETTER home than the bats suite
 //! had, which reached the same states only through an injected `$LAND_LOCK_BODY`.
 
-// carried: "an absent lease is healthy — nobody is landing" crates/batten/src/lease.rs
-// carried: "a live lease is healthy and names its holder and remaining time" crates/batten/src/lease.rs
-// carried: "a RELEASED lease is free, and is reported as a handover rather than an expiry" crates/batten/src/lease.rs
-// carried: "a LAPSED lease is free too — a holder that stopped without releasing" crates/batten/src/lease.rs
-// carried: "a lease expiring exactly now is free — zero seconds left is none" crates/batten/src/lease.rs
-// carried: "WEDGED: a horizon beyond one TTL is refused, since nothing legitimate mints one" crates/batten/src/lease.rs
-// carried: "a lease at exactly one TTL is the longest legitimate hold, not wedged" crates/batten/src/lease.rs
-// carried: "GARBAGE: a ref carrying no lease body is refused" crates/batten/src/lease.rs
-// carried: "GARBAGE: a non-numeric expiry is a refusal, never a shell error" crates/batten/src/lease.rs
-// carried: "GARBAGE: a lease with no holder is refused — nobody could ever release it" crates/batten/src/lease.rs
-// carried: "CLOUD-369 clause f — a held lease names the successor admitted behind it" crates/batten/src/lease.rs
-// carried: "CLOUD-369 clause f — output is BYTE-IDENTICAL when no successor is admitted" crates/batten/src/lease.rs
-// carried: "CLOUD-369 clause f — a RELEASED lease still names who was admitted behind it" crates/batten/src/lease.rs
-// carried: "CLOUD-369 clause f — a WEDGED lease names the successor too, and still fails" crates/batten/src/lease.rs
-// carried: "CLOUD-369 clause f — a LAPSED lease names the successor it left behind" crates/batten/src/lease.rs
+// carried: "an absent lease is healthy — nobody is landing" crates/batten-core/src/lease.rs
+// carried: "a live lease is healthy and names its holder and remaining time" crates/batten-core/src/lease.rs
+// carried: "a RELEASED lease is free, and is reported as a handover rather than an expiry" crates/batten-core/src/lease.rs
+// carried: "a LAPSED lease is free too — a holder that stopped without releasing" crates/batten-core/src/lease.rs
+// carried: "a lease expiring exactly now is free — zero seconds left is none" crates/batten-core/src/lease.rs
+// carried: "WEDGED: a horizon beyond one TTL is refused, since nothing legitimate mints one" crates/batten-core/src/lease.rs
+// carried: "a lease at exactly one TTL is the longest legitimate hold, not wedged" crates/batten-core/src/lease.rs
+// carried: "GARBAGE: a ref carrying no lease body is refused" crates/batten-core/src/lease.rs
+// carried: "GARBAGE: a non-numeric expiry is a refusal, never a shell error" crates/batten-core/src/lease.rs
+// carried: "GARBAGE: a lease with no holder is refused — nobody could ever release it" crates/batten-core/src/lease.rs
+// carried: "CLOUD-369 clause f — a held lease names the successor admitted behind it" crates/batten-core/src/lease.rs
+// carried: "CLOUD-369 clause f — output is BYTE-IDENTICAL when no successor is admitted" crates/batten-core/src/lease.rs
+// carried: "CLOUD-369 clause f — a RELEASED lease still names who was admitted behind it" crates/batten-core/src/lease.rs
+// carried: "CLOUD-369 clause f — a WEDGED lease names the successor too, and still fails" crates/batten-core/src/lease.rs
+// carried: "CLOUD-369 clause f — a LAPSED lease names the successor it left behind" crates/batten-core/src/lease.rs
 
 //! CARRIED HERE, over the compiled binary, because the property is the BINARY's
 //! rather than the predicate's — an exit code and a channel, which no pure
@@ -76,13 +76,14 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{batten, scratch, stderr, stdout};
+use common::{scratch, stderr, stdout};
 
 /// A git repository with a committer, and no remote unless a case adds one.
 fn repo(name: &str) -> PathBuf {
     let dir = scratch(name);
     let repo = gix::init(&dir).expect("init");
-    let mut config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let mut config =
+        batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     config.push_str("[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n");
     std::fs::write(dir.join(".git/config"), config).expect("write config");
     drop(repo);
@@ -91,18 +92,15 @@ fn repo(name: &str) -> PathBuf {
 
 /// Point the fixture at a remote by URL, without a network round trip to set it.
 fn remote(dir: &Path, url: &str) {
-    let config = std::fs::read_to_string(dir.join(".git/config")).expect("read config");
+    let config = batten::fsio::stream::source_text(dir.join(".git/config")).expect("read config");
     let with_remote = format!("{config}[remote \"origin\"]\n\turl = {url}\n");
     std::fs::write(dir.join(".git/config"), with_remote).expect("write config");
 }
 
 /// `batten lease check` in `dir`: the exit code, stdout and stderr.
 fn check(dir: &Path) -> (i32, String, String) {
-    let output = batten()
-        .args(["lease", "check"])
-        .current_dir(dir)
-        .output()
-        .expect("run batten lease check");
+    let output =
+        crate::common::run_in_output(dir, ["lease", "check"]).expect("run batten lease check");
     (
         output.status.code().expect("exit code"),
         stdout(&output),
@@ -225,7 +223,7 @@ fn a_land_publishes_its_own_progress_token() {
     )
     .expect("registry entry");
 
-    let published = batten::lease::own_progress(&git_dir, pid);
+    let published = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid);
     assert_eq!(
         published.as_deref(),
         Some("1700000000.1700000030"),
@@ -245,7 +243,7 @@ fn a_land_with_no_registry_entry_publishes_nothing() {
     let dir = repo("lease-health-no-registry");
     let git_dir = dir.join(".git");
     assert_eq!(
-        batten::lease::own_progress(&git_dir, std::process::id()),
+        batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, std::process::id()),
         None,
         "no entry is no token, never a placeholder"
     );
@@ -335,23 +333,26 @@ fn a_wait_whose_checks_move_keeps_advancing() {
     .expect("registry entry");
 
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "7",
         1_700_001_000,
     );
-    let first =
-        batten::lease::own_progress(&git_dir, pid).expect("a token after the first reading");
+    let first = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after the first reading");
 
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "9",
         1_700_002_000,
     );
-    let moved = batten::lease::own_progress(&git_dir, pid).expect("a token after the world moved");
+    let moved = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after the world moved");
 
     assert_ne!(
         first, moved,
@@ -381,24 +382,27 @@ fn a_wait_where_nothing_moves_republishes_the_same_token() {
     .expect("registry entry");
 
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "7",
         1_700_001_000,
     );
-    let first =
-        batten::lease::own_progress(&git_dir, pid).expect("a token after the first reading");
+    let first = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after the first reading");
 
     // The same reading, an hour later: the poll went round and learned nothing.
     batten::task::push(
+        &batten_fsio::disk::Disk,
         &git_dir,
         &pid_text,
         batten::task::Signal::Sig,
         "7",
         1_700_005_000,
     );
-    let still = batten::lease::own_progress(&git_dir, pid).expect("a token after a quiet hour");
+    let still = batten::lease::own_progress(&batten_fsio::disk::Disk, &git_dir, pid)
+        .expect("a token after a quiet hour");
 
     assert_eq!(
         first, still,

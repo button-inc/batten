@@ -1,0 +1,94 @@
+requires = "^1.22"
+summary = "A sweep's runner and build bounds are read from the run's environment, not the process slot (CLOUD-2904 AU30, AU24): `runner_bound` and `build_bound` take `env`; the real suite's operations hand `self.env()`, the cache holders `cache.env()`, the sweep's spawn paths their `host_env`"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/trace.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "runner_bound",
+    "build_bound",
+    "super::runner_bound",
+    "super::build_bound",
+    "crate::mutate::runner_bound",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "host_env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "runner_bound",
+    "build_bound",
+    "super::runner_bound",
+    "super::build_bound",
+  ], from = [
+    "host_env",
+  ], to = "&self.env()", within = [
+    "list",
+    "compile",
+    "binaries",
+    "cases",
+    "runner_answers",
+    "build_tests",
+    "prebuilt",
+    "run",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "runner_bound",
+    "build_bound",
+    "super::runner_bound",
+    "super::build_bound",
+  ], from = [
+    "host_env",
+  ], to = "&cache.env()", within = [
+    "run_row_suite",
+    "judge_run",
+    "judge_handbacks",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "super::runner_bound",
+  ], from = [
+    "host_env",
+  ], to = "&own", within = [
+    "spawn_case",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn runner_bound() -> Duration {
+    todo!()
+}
+fn run_command(host_env: &HostEnv, dir: &Path) -> Result<()> {
+    let note = "runner_bound()";
+    spawn(host_env, dir, runner_bound())?;
+    let kept = other::runner_bound();
+    Ok(())
+}
+impl Suite for Cargo {
+    fn run(&self, root: &Path) -> Result<()> {
+        spawn(&self.env(), root, super::runner_bound())
+    }
+}
+fn judge_run(cache: &ParseCache, ran: u64) -> Duration {
+    case_bound(ran).min(super::runner_bound())
+}
+"""
+after = """
+fn runner_bound(env: &batten_ambient::host::HostEnv) -> Duration {
+    todo!()
+}
+fn run_command(host_env: &HostEnv, dir: &Path) -> Result<()> {
+    let note = "runner_bound()";
+    spawn(host_env, dir, runner_bound(host_env))?;
+    let kept = other::runner_bound();
+    Ok(())
+}
+impl Suite for Cargo {
+    fn run(&self, root: &Path) -> Result<()> {
+        spawn(&self.env(), root, super::runner_bound(&self.env()))
+    }
+}
+fn judge_run(cache: &ParseCache, ran: u64) -> Duration {
+    case_bound(ran).min(super::runner_bound(&cache.env()))
+}
+"""

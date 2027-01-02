@@ -1,0 +1,211 @@
+requires = "^1.29"
+summary = "The sweep's pass, journal and record cases own an in-memory run, and the pass store's test readers take the store they are asked about (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/resume.rs", "crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "stores", within = [
+    "has_pass",
+    "put_pass",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "has_pass",
+    "put_pass",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "cache.files()", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "&cache", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "respell-expression", from = "crate::run_cache::ParseCache::off()", to = "crate::run_cache::ParseCache::in_memory()", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "cache.files().write_at", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "cache.scratch", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], macros = true, to = "cache.files().", within = [
+    "a_held_run_over_a_profileless_config_writes_one_that_parses",
+    "clearing_the_report_removes_the_last_runs_file",
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+  { primitive = "bind-at-entry", statement = "let cache = crate::run_cache::ParseCache::in_memory();", within = [
+    "the_seed_runs_for_the_passed_cases_of_a_red_run",
+    "a_wrapper_pinned_after_a_rebuild_is_the_running_image",
+    "a_wrapper_that_will_not_retire_is_named_as_such",
+    "a_pending_pass_is_promoted_only_over_a_tree_that_stood",
+    "a_pass_still_being_written_is_left_to_its_writer",
+    "a_passing_case_notes_the_tree_its_run_started_on",
+    "a_seed_keys_and_counts_each_pass_its_tree_ran",
+    "a_pass_is_a_row_and_no_age_collects_it",
+    "an_earlier_layouts_journal_is_retired",
+    "only_the_live_input_states_journal_is_kept",
+    "a_survivor_that_would_tear_the_record_is_not_written",
+    "only_a_caught_row_is_read_back_as_caught",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+#[cfg(test)]
+fn has_pass(state: &Path, key: &str) -> bool {
+    pass_store(&batten_facts::unit_store::OnDisk, state, false).is_some()
+}
+#[cfg(test)]
+mod tests {
+    fn a_pass_is_a_row_and_no_age_collects_it() {
+        let state = crate::scratch::scratch("has_pass(&state)");
+        // has_pass(&state, "k") in a comment stays
+        assert!(!has_pass(&state, "k"));
+        std::fs::write(state.join("k"), "").unwrap();
+        assert!(!state.join(PASS).exists(), "no file per pass");
+    }
+    fn elsewhere() {
+        let state = crate::scratch::scratch("disk");
+        assert!(has_pass(&state, "k") && state.exists());
+    }
+}
+'''
+after = '''
+#[cfg(test)]
+fn has_pass(stores: &dyn batten_facts::unit_store::Stores, state: &Path, key: &str) -> bool {
+    pass_store(stores, state, false).is_some()
+}
+#[cfg(test)]
+mod tests {
+    fn a_pass_is_a_row_and_no_age_collects_it() {
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let state = cache.scratch("has_pass(&state)");
+        // has_pass(&state, "k") in a comment stays
+        assert!(!has_pass(&cache, &state, "k"));
+        cache.files().write_at(state.join("k"), "").unwrap();
+        assert!(!cache.files().exists(&state.join(PASS)), "no file per pass");
+    }
+    fn elsewhere() {
+        let state = crate::scratch::scratch("disk");
+        assert!(has_pass(&batten_facts::unit_store::OnDisk, &state, "k") && state.exists());
+    }
+}
+'''

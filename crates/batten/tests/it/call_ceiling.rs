@@ -55,7 +55,7 @@ reason = "compute one digest once and pass that, or name only what this agent mu
 /// A `Task` spawn carrying `prompt`. No command line — which is the whole reason
 /// this needs CLOUD-924's tool selector to be reachable at all.
 fn payload(prompt: &str) -> String {
-    let encoded = serde_json::to_string(prompt).expect("a prompt is encodable");
+    let encoded = batten_facts::json::to_string(prompt).expect("a prompt is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Task\",\
          \"tool_input\":{{\"prompt\":{encoded}}}}}"

@@ -1,0 +1,53 @@
+requires = "^1.16"
+summary = "Every transcript census and resolve case roots its fixture at a path only its in-memory store holds (AU31), so a disk read left behind cannot find a stale copy an earlier disk-backed run wrote under the system temp directory"
+edition = "2024"
+roots = ["crates/batten/src/transcript.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::env::temp_dir",
+  ], to = "memory_root", within = [
+    "census_root",
+    "an_absent_or_unconfigured_path_are_different_answers",
+    "an_unsurveyed_harness_is_could_not_look_rather_than_a_clean_parse",
+    "a_surveyed_harness_still_parses_the_same_bytes",
+    "an_unnamed_harness_chooses_no_grammar_at_all",
+    "an_unsurveyed_harness_outranks_an_absent_file",
+    "an_undecodable_line_resolves_to_unreadable_with_a_pointer",
+  ] },
+]
+
+[[fixtures]]
+before = """
+#[cfg(test)]
+mod tests {
+    fn memory_root() -> std::path::PathBuf {
+        std::path::PathBuf::from("/memory")
+    }
+    #[test]
+    fn a_surveyed_harness_still_parses_the_same_bytes() {
+        let note = "std::env::temp_dir()"; // a decoy in a string
+        let dir = std::env::temp_dir().join("batten-transcript-surveyed");
+    }
+    #[test]
+    fn an_unrelated_case() {
+        let dir = std::env::temp_dir();
+    }
+}
+"""
+after = """
+#[cfg(test)]
+mod tests {
+    fn memory_root() -> std::path::PathBuf {
+        std::path::PathBuf::from("/memory")
+    }
+    #[test]
+    fn a_surveyed_harness_still_parses_the_same_bytes() {
+        let note = "std::env::temp_dir()"; // a decoy in a string
+        let dir = memory_root().join("batten-transcript-surveyed");
+    }
+    #[test]
+    fn an_unrelated_case() {
+        let dir = std::env::temp_dir();
+    }
+}
+"""

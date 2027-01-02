@@ -1,0 +1,36 @@
+requires = "^1.22"
+summary = "Every call to the receipt drain names the run it drains for (CLOUD-2904 AU30): its state is the run's own, never the process's"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "land::receipts::serve",
+    "land::receipts::join",
+    "land::receipts::join_if_written",
+    "land::receipts::wake_leftovers",
+    "land::receipts::pushed_line",
+    "land::receipts::last_push_failure",
+    "land::receipts::unexported_count",
+    "land::receipts::pushing_alone",
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&crate::run_cache::ParseCache::off()" },
+]
+
+[[fixtures]]
+before = """
+fn finish(cache: &ParseCache) {
+    let note = "land::receipts::join()"; // land::receipts::join()
+    land::receipts::join();
+    other::receipts::join();
+    let hook = land::receipts::join;
+    let count = land::receipts::unexported_count();
+}
+"""
+after = """
+fn finish(cache: &ParseCache) {
+    let note = "land::receipts::join()"; // land::receipts::join()
+    land::receipts::join(cache);
+    other::receipts::join();
+    let hook = land::receipts::join;
+    let count = land::receipts::unexported_count(cache);
+}
+"""

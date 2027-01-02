@@ -1,0 +1,47 @@
+requires = "^1.18"
+summary = "A policy load takes the run's unit stores paired with its filesystem (AU31): one value where the two always travel together, which keeps `load_from` under clippy's argument limit"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs", "crates/batten/src/lint.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "load_from",
+  ], pair = [
+    "stores",
+    "files",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "crate::policy::load_from",
+  ], at = [
+    0,
+    1,
+  ], pair = [
+    "stores",
+    "files",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn load_from(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    let note = "load_from(stores, files, root)"; // a decoy in a string
+    other::load_from(stores, files, root)
+}
+pub fn load(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    load_from(stores, files, root)
+}
+fn lint(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    crate::policy::load_from(stores, files, root)
+}
+"""
+after = """
+pub fn load_from((stores, files): (&dyn Stores, &dyn Files), root: &Path) -> Vec<Bundle> {
+    let note = "load_from(stores, files, root)"; // a decoy in a string
+    other::load_from(stores, files, root)
+}
+pub fn load(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    load_from((stores, files), root)
+}
+fn lint(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    crate::policy::load_from((stores, files), root)
+}
+"""

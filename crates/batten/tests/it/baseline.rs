@@ -33,7 +33,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, StateHome, batten, git_in, scratch, write};
+use common::{Fixture, StateHome, batten, scratch, write};
 
 /// A `forbid` rule at `deny` over the fixture's Rust files.
 ///
@@ -84,10 +84,10 @@ fn run(repo: &Path, home: &Path, args: &[&str]) -> (i32, String, String) {
         .state_home(home)
         .args(args)
         .current_dir(repo)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_LOG_LEVEL")
-        .output()
+        .streamed_output()
         .expect("run batten");
     (
         output.status.code().expect("exit code"),
@@ -103,7 +103,7 @@ fn run(repo: &Path, home: &Path, args: &[&str]) -> (i32, String, String) {
 /// a `baseline.json` would pass even if the artifact landed in a store this
 /// checkout is not bound to.
 fn baseline_file(repo: &Path, home: &Path) -> Option<PathBuf> {
-    let id = std::fs::read_to_string(repo.join(".git").join("batten-store")).ok()?;
+    let id = batten::fsio::stream::source_text(repo.join(".git").join("batten-store")).ok()?;
     let mut found = None;
     for entry in walk(&home.join("data").join("batten")) {
         if entry
@@ -148,9 +148,8 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// Commit whatever is in the tree and move `origin/main` to it, so the checkout
 /// is landed again after an edit.
 fn land(repo: &Path) {
-    git_in(repo, &["add", "-A"]);
-    git_in(repo, &["commit", "-q", "-m", "work"]);
-    git_in(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(repo, "work");
+    crate::common::set_ref(repo, "refs/remotes/origin/main", "HEAD");
 }
 
 const DIRTY: &[(&str, &str)] = &[("lib.rs", "fine\nTODO fix this\n")];
@@ -285,8 +284,7 @@ fn work_that_has_not_landed_cannot_be_baselined() {
     // what makes it right on a rebased or squashed landing too.
     let (repo, home) = repo("baseline-unlanded", DIRTY);
     write(&repo, "fresh.rs", "TODO committed but not landed\n");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "local only"]);
+    crate::common::commit_all(&repo, "local only");
 
     let (code, _, stderr) = run(&repo, &home, &["baseline"]);
     assert_eq!(code, 2, "committed-but-unlanded is still refused: {stderr}");
@@ -294,7 +292,7 @@ fn work_that_has_not_landed_cannot_be_baselined() {
 
     // Landing it is what makes the same tree mintable — the predicate is about
     // the state, not about the number of commits.
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", "HEAD");
     assert_eq!(
         run(&repo, &home, &["baseline"]).0,
         0,
@@ -354,14 +352,16 @@ fn baseline_count_drift_never_moves_a_tier() {
     // same bound `waiver.rs` states for suppression.
     let (repo, home) = repo("baseline-tier", DIRTY);
     let (_, before, _) = run(&repo, &home, &["check", "-J"]);
-    let unbaselined: serde_json::Value = serde_json::from_str(&before).expect("-J is JSON");
+    let unbaselined: batten_facts::json::Value =
+        batten_facts::json::from_str(&before).expect("-J is JSON");
 
     assert_eq!(run(&repo, &home, &["baseline"]).0, 0);
     write(&repo, "lib.rs", "fine\nTODO fix this\nTODO fix this\n");
     let (_, after, _) = run(&repo, &home, &["check", "-J"]);
-    let reraised: serde_json::Value = serde_json::from_str(&after).expect("-J is JSON");
+    let reraised: batten_facts::json::Value =
+        batten_facts::json::from_str(&after).expect("-J is JSON");
 
-    let rating = |document: &serde_json::Value| -> (String, String) {
+    let rating = |document: &batten_facts::json::Value| -> (String, String) {
         let finding = document["findings"]
             .as_array()
             .expect("findings")

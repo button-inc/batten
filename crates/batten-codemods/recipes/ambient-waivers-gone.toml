@@ -1,0 +1,9 @@
+requires = "^1.2"
+summary = "every spawn, env and thread waiver goes: the lints are `forbid` outside `batten-ambient` (CLOUD-3135)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-ambient/", "tests/it/codemod.rs"]
+roots = ["crates/"]
+steps = [
+  { primitive = "drop-expects", lint = "clippy::disallowed_types" },
+  { primitive = "drop-expects", lint = "clippy::disallowed_methods" },
+]

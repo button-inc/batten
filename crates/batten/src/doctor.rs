@@ -31,15 +31,23 @@
 //! own provisioning (the bats submodule, rustup cross targets). That one is
 //! repo tooling; this is the product verb.
 
+use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
+use crate::handler::HandlerExt as _;
+use crate::hook::HarnessExt as _;
+use crate::hook::HarnessWiringExt as _;
+use crate::rules::RuleExt as _;
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::config_model::Rule;
 use crate::exit::ExitCode;
-use crate::rules::Rule;
-use crate::wiring::{committed_events, entries_under, same_file};
-use crate::{config, git, hook, resolve, wiring};
+use crate::loader::{config, resolve};
+use crate::wiring::{committed_events, entries_under};
+use crate::{git, hook, wiring};
 
 /// One diagnostic's outcome.
 ///
@@ -127,10 +135,25 @@ impl Check {
     /// passed (CLOUD-2078): its name, its reason and its subjects as pointers.
     #[must_use]
     pub fn finding(&self) -> Option<crate::refusal::Refusal> {
-        let reason = self.reason?;
-        let subjects = finding_subjects(self.name, reason, &self.subjects);
-        Some(workspace_refusal(&subjects))
+        Some(workspace_finding(self.name, self.reason?, &self.subjects))
     }
+}
+
+/// A failing check or `[[startup]]` row as `workspace state broken`, from its
+/// name, reason and declared subjects: the one constructor both inline readers
+/// and a recorded outcome surfaced later go through (CLOUD-2840).
+#[must_use]
+pub fn workspace_finding(name: &str, reason: &str, declared: &[String]) -> crate::refusal::Refusal {
+    let subjects = finding_subjects(name, reason, declared);
+    // A MISSING CONFIG IS NOT A BROKEN ONE (CLOUD-2657): `startup --repair`
+    // repairs what a config declares, and there is none, so the class's own
+    // routes would loop. The route keeps `run batten init` on every firing;
+    // the fix replaces the class's `Do:` on the full arm.
+    if reason != "config-missing" {
+        return workspace_refusal(&subjects, crate::refusal::Fix::None);
+    }
+    let fix = crate::refusal::Fix::Run(INIT_REMEDY.to_owned());
+    workspace_refusal(&subjects, fix).with_command_route("batten init")
 }
 
 /// The subjects a failing doctor check or startup row carries, in that order.
@@ -153,12 +176,19 @@ pub fn finding_subjects(
 }
 
 /// `workspace state broken` over `subjects` (CLOUD-2078).
-//MUTANT container-health-misclassed|s@^    let class = crate::verdict::Native::WorkspaceStateBroken;$@    let class = crate::verdict::Native::RunBroken;@|a_declared_program_nothing_can_reach_is_reported_at_session_start
 #[must_use]
-pub fn workspace_refusal(subjects: &[crate::verdict::Subject]) -> crate::refusal::Refusal {
-    let class = crate::verdict::Native::WorkspaceStateBroken;
-    crate::refusal::Refusal::engine(class, subjects, crate::refusal::Fix::None)
+pub fn workspace_refusal(
+    subjects: &[crate::verdict::Subject],
+    fix: crate::refusal::Fix,
+) -> crate::refusal::Refusal {
+    let class = crate::error::Native::WorkspaceStateBroken;
+    crate::refusal::Refusal::engine(class, subjects, fix)
 }
+
+/// The full arm's `Do:` for a missing config (CLOUD-2657). Plain words, and a
+/// different text from the `batten init` route, since a fix equal to a route's
+/// target is dropped as already said.
+const INIT_REMEDY: &str = "run batten init to write the missing batten.toml, then batten doctor";
 
 /// One `diagnose` check. A stable reason id, never the error text, so the
 /// rendering carries no filesystem path.
@@ -195,6 +225,10 @@ pub struct Report {
     pub ok: bool,
     /// Each diagnostic, in a fixed order.
     pub checks: Vec<Check>,
+    /// The presets this checkout's files call for and no row enables (task
+    /// #49). Advice: it never moves [`Report::ok`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<&'static str>,
 }
 
 impl Report {
@@ -377,7 +411,7 @@ const HOOK_HANDLERS: &str = "hook-handlers";
 /// **A residual false positive is accepted, on an asymmetry that paragraph does
 /// not weigh.** A source file can still take a fresh mtime with unchanged
 /// content on an A→B→A branch round trip. The cost of that is one unnecessary
-/// `mise run install:local`, which is idempotent and cheap. The cost of the
+/// `batten engine install`, which is idempotent and cheap. The cost of the
 /// false NEGATIVE it replaces is an entire unenforced session — `config.rs`'s
 /// own record has three mediated gates permitting for a whole session and six
 /// commits carrying a denied trailer reaching the remote. Those are not
@@ -520,7 +554,19 @@ pub enum Egress {
     /// A proxy is set and the GitHub hosts are not fenced out of it.
     ///
     /// `mise install` fails on the first third-party tool and blames the tool.
+    ///
+    /// ONLY WHILE A LIVE CREDENTIAL IS THERE TO GO DIRECT WITH: the fence
+    /// belonged to the PAT design (CLOUD-2122), and with none the proxy is the
+    /// route ([`Egress::Routed`]).
     Unfenced,
+    /// A proxy is set, the GitHub hosts are not fenced out of it, and no live
+    /// credential would go direct, so the proxy IS the route (CLOUD-2688:
+    /// "there is no PAT here; the proxy is the route"). Decided by the
+    /// credential exactly as provision decides a removal
+    /// (`removals_allowed = credential == Credential::Live`), so the two never
+    /// disagree about whether the fence is owed (#1276, where every cloud
+    /// container failed its preflight on it).
+    Routed,
 }
 
 impl Egress {
@@ -528,7 +574,7 @@ impl Egress {
     #[must_use]
     pub const fn line(&self) -> &'static str {
         match self {
-            Egress::Unproxied => "egress ok",
+            Egress::Unproxied | Egress::Routed => "egress ok",
             Egress::Partial => "egress failed egress-partial",
             Egress::Unfenced => "egress failed egress-unfenced",
         }
@@ -544,7 +590,7 @@ impl Egress {
     #[must_use]
     pub const fn code(&self) -> ExitCode {
         match self {
-            Egress::Unproxied => ExitCode::Success,
+            Egress::Unproxied | Egress::Routed => ExitCode::Success,
             Egress::Partial | Egress::Unfenced => ExitCode::Usage,
         }
     }
@@ -620,11 +666,16 @@ impl RustupTarget {
 /// perfectly installed target as `Stale` on any toolchain that leaves its files
 /// where it put them, which is all of them.
 #[must_use]
-pub fn rustup_target(rustlib: &Path, target: &str, installed: bool) -> RustupTarget {
+pub fn rustup_target(
+    files: &dyn crate::fsio::files::Files,
+    rustlib: &Path,
+    target: &str,
+    installed: bool,
+) -> RustupTarget {
     if installed {
         return RustupTarget::Installed;
     }
-    if residue(rustlib, target) {
+    if residue(files, rustlib, target) {
         RustupTarget::Stale
     } else {
         RustupTarget::Missing
@@ -638,16 +689,17 @@ pub fn rustup_target(rustlib: &Path, target: &str, installed: bool) -> RustupTar
 /// rather than a substring: `rust-std-x86_64-unknown-linux-gnu` contains
 /// `rust-std-x86_64-unknown-linux-gn`, so a substring test would report residue
 /// for a target that merely prefixes an installed one.
-fn residue(rustlib: &Path, target: &str) -> bool {
-    if rustlib.join(target).is_dir() {
+fn residue(files: &dyn crate::fsio::files::Files, rustlib: &Path, target: &str) -> bool {
+    if files.is_dir(&rustlib.join(target)) {
         return true;
     }
-    if rustlib.join(format!("manifest-rust-std-{target}")).exists() {
+    if files.exists(&rustlib.join(format!("manifest-rust-std-{target}"))) {
         return true;
     }
     let component = format!("rust-std-{target}");
-    std::fs::read_to_string(rustlib.join("components"))
-        .is_ok_and(|text| text.lines().any(|line| line == component))
+    files
+        .lines_at(rustlib.join("components"))
+        .is_ok_and(|mut lines| lines.any(|line| line.is_ok_and(|line| line == component)))
 }
 
 /// The lock file name inside the sysroot, so each toolchain queues on its own.
@@ -664,7 +716,7 @@ const TARGET_LOCK: &str = ".batten-target-lock";
 /// Returns the merged output and whether it succeeded. A spawn that could not
 /// start at all is `None` — could-not-look, never "the target is absent", which
 /// is the reading that would make a broken toolchain look like a missing target.
-fn rustup(args: &[&str]) -> Option<(bool, String)> {
+fn rustup(cache: &crate::run_cache::ParseCache, args: &[&str]) -> Option<(bool, String)> {
     // THROUGH THE PLACED ADAPTER, not a `Command::new` here (review of #928).
     // `doctor` is not on `policy/spawn-adapters.rego`'s table and must not join
     // it: `exec` already owns the child-process boundary, and `piped_argv` is
@@ -675,7 +727,8 @@ fn rustup(args: &[&str]) -> Option<(bool, String)> {
         .map(ToOwned::to_owned)
         .collect();
     let (code, merged) = crate::exec::piped_argv(
-        Path::new("."),
+        cache,
+        cache.cwd(),
         &invocation,
         "",
         crate::exec::Diagnostics::Keep,
@@ -689,13 +742,13 @@ fn rustup(args: &[&str]) -> Option<(bool, String)> {
 /// A WHOLE-LINE match, for `residue`'s reason one function up: a triple can
 /// prefix another, and a substring test would report an uninstalled target as
 /// installed the moment a longer sibling arrived.
-fn rustup_has(target: &str) -> Option<bool> {
-    let (ok, text) = rustup(&["target", "list", "--installed"])?;
+fn rustup_has(cache: &crate::run_cache::ParseCache, target: &str) -> Option<bool> {
+    let (ok, text) = rustup(cache, &["target", "list", "--installed"])?;
     ok.then(|| text.lines().any(|line| line.trim() == target))
 }
 
 /// The toolchain's `lib/rustlib`, from rustc's own sysroot.
-fn rustlib_dir() -> Option<PathBuf> {
+fn rustlib_dir(cache: &crate::run_cache::ParseCache) -> Option<PathBuf> {
     // `Diagnostics::Drop`, where [`rustup`] one function up takes `Keep`. The
     // return value here is a PATH that gets joined and read, so a notice on
     // stderr folded into it would produce a directory nothing can open — and the
@@ -703,7 +756,8 @@ fn rustlib_dir() -> Option<PathBuf> {
     // the answer is parsed (`Diagnostics`' own doc says so).
     let argv = ["rustc", "--print", "sysroot"].map(ToOwned::to_owned);
     let (code, stdout) = crate::exec::piped_argv(
-        Path::new("."),
+        cache,
+        cache.cwd(),
         &argv,
         "",
         crate::exec::Diagnostics::Drop,
@@ -724,22 +778,33 @@ fn rustlib_dir() -> Option<PathBuf> {
 /// from [`RustupTarget::Stale`]. `rustup target remove` is asked first and its
 /// failure ignored on purpose: it is the tidy path, and the whole premise here is
 /// that rustup's bookkeeping disagrees with the disk.
-fn purge(rustlib: &Path, target: &str) {
-    drop(rustup(&["target", "remove", target]));
-    drop(std::fs::remove_dir_all(rustlib.join(target)));
-    drop(std::fs::remove_file(
-        rustlib.join(format!("manifest-rust-std-{target}")),
-    ));
+fn purge(cache: &crate::run_cache::ParseCache, rustlib: &Path, target: &str) {
+    drop(rustup(cache, &["target", "remove", target]));
+    drop(cache.files().remove_dir_all(&rustlib.join(target)));
+    drop(
+        cache
+            .files()
+            .remove_file_at(rustlib.join(format!("manifest-rust-std-{target}"))),
+    );
     let components = rustlib.join("components");
-    if let Ok(text) = std::fs::read_to_string(&components) {
+    if let Ok(Ok(all)) = cache
+        .files()
+        .open(&components)
+        .map(crate::fsio::stream::lines_of)
+        .map(Iterator::collect::<std::io::Result<Vec<String>>>)
+    {
         let component = format!("rust-std-{target}");
-        let kept: Vec<&str> = text.lines().filter(|line| *line != component).collect();
+        let kept: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|line| *line != component)
+            .collect();
         // REWRITTEN ONLY WHEN A LINE WENT. A rewrite that changed nothing would
         // still rewrite the file, and this file belongs to rustup.
-        if kept.len() != text.lines().count() {
+        if kept.len() != all.len() {
             let mut body = kept.join("\n");
             body.push('\n');
-            drop(crate::durable::replace(&components, body));
+            drop(cache.files().replace_at(&components, body));
         }
     }
 }
@@ -757,21 +822,56 @@ pub const GAP_FAMILY: &str = "counted-refusal";
 /// the refusal does not carry. Silent on every failure, as every recorder on
 /// the hook boundary is: a record that cannot be written must not become the
 /// reason a call is decided differently.
-pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
+pub fn record_gap(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    refusal: &crate::refusal::Refusal,
+) {
     if !refusal.is_counted() {
         return;
     }
-    let (Ok(git_dir), Ok(today)) = (git::git_dir(root), crate::waiver::today()) else {
+    let (Ok(git_dir), Ok(today)) = (
+        crate::git::store_git_dir(&cache.env(), root),
+        crate::waiver::today(&cache.clock()),
+    ) else {
         return;
     };
-    let line = serde_json::json!({
+    let line = batten_facts::json::json!({
         "rule": refusal.rule(),
         "subject": refusal.subjects_text(),
         "date": today.text(),
     })
     .to_string();
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
-    let _ = crate::journal::append_line(&store, &crate::journal::shard_id(root), &line);
+    let _ = crate::journal::append_line(cache, &store, &crate::journal::shard_id(root), &line);
+}
+
+/// Record one permission event the host sent about a call (CLOUD-2768): the
+/// event's token as the rule, `subject` (the tool's name, or for a shell call
+/// its first program's), and the day. [`record_gap`]'s journal family, so `doctor
+/// gaps` folds these with the refusals. POINTER-ONLY (rule 4): the caller hands
+/// in a name, never an argument or the host's `reason`. Silent on every
+/// failure, as [`record_gap`] is.
+pub fn record_permission_event(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    event: &str,
+    subject: &str,
+) {
+    let (Ok(git_dir), Ok(today)) = (
+        crate::git::store_git_dir(&cache.env(), root),
+        crate::waiver::today(&cache.clock()),
+    ) else {
+        return;
+    };
+    let line = batten_facts::json::json!({
+        "rule": event,
+        "subject": subject,
+        "date": today.text(),
+    })
+    .to_string();
+    let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
+    let _ = crate::journal::append_line(cache, &store, &crate::journal::shard_id(root), &line);
 }
 
 /// One counted record, as [`record_gap`] writes it. `Cow`, because a string
@@ -788,7 +888,10 @@ struct GapRecord<'a> {
 
 /// `batten doctor gaps`: one line per (rule, subject) a counting rule refused,
 /// with its count and the last day it happened, most-refused first
-/// (CLOUD-2292).
+/// (CLOUD-2292). A line whose rule is `permission-request` or
+/// `permission-denied` is not a refusal: it counts a prompt or a classifier
+/// denial the host sent for a call batten allowed ([`record_permission_event`],
+/// CLOUD-2768).
 ///
 /// Plan mode's refusal counts, so a program that is really a read and keeps
 /// appearing here is a reader the preset lacks, which `batten preset eject`
@@ -800,10 +903,14 @@ struct GapRecord<'a> {
 ///
 /// When the git directory cannot be resolved, the store cannot be read (exit
 /// `3`, could-not-look, never an empty list), or a line cannot be written.
-pub fn run_gaps(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
-    let git_dir = git::git_dir(root)?;
+pub fn run_gaps(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let git_dir = crate::git::store_git_dir(&cache.env(), root)?;
     let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
-    let records = match crate::journal::fold_lines(&store) {
+    let records = match crate::journal::fold_lines(cache, &store) {
         crate::journal::Fold::Nothing => Vec::new(),
         crate::journal::Fold::Records(records) => records,
         crate::journal::Fold::Unreadable(path) => {
@@ -813,7 +920,7 @@ pub fn run_gaps(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let mut tally: std::collections::BTreeMap<_, (usize, std::borrow::Cow<'_, str>)> =
         std::collections::BTreeMap::new();
     for record in &records {
-        let Ok(gap) = serde_json::from_str::<GapRecord<'_>>(record) else {
+        let Ok(gap) = batten_facts::json::from_str::<GapRecord<'_>>(record) else {
             continue;
         };
         let entry = tally.entry((gap.rule, gap.subject)).or_default();
@@ -863,15 +970,20 @@ pub fn run_gaps(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
 /// # Errors
 ///
 /// Propagates a write failure on either channel.
-pub fn run_target(target: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Some(rustlib) = rustlib_dir() else {
+pub fn run_target(
+    cache: &crate::run_cache::ParseCache,
+    target: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Some(rustlib) = rustlib_dir(cache) else {
         writeln!(
             err,
             "::error:: doctor target: rustc could not name its sysroot, so there is no toolchain to install into"
         )?;
         return Ok(ExitCode::Internal);
     };
-    drop(std::fs::create_dir_all(&rustlib));
+    drop(cache.files().create_dir_all_at(&rustlib));
 
     let want = crate::exec::Lock {
         place: crate::exec::LockPlace::Path(rustlib.join(TARGET_LOCK)),
@@ -880,11 +992,19 @@ pub fn run_target(target: &str, out: &mut dyn Write, err: &mut dyn Write) -> Res
     };
     // HELD ACROSS EVERYTHING BELOW. The binding is the lifetime: `HeldLock::drop`
     // releases it on every exit path, including the error ones.
-    let _held = match crate::exec::hold(Some(&want), err)? {
+    let _held = match crate::exec::hold(cache, Some(&want), err)? {
         crate::exec::LockOutcome::Refused(code) => return Ok(code),
         held => held,
     };
-    install_target(&rustlib, target, &rustup_has, &rustup, out, err)
+    install_target(
+        cache,
+        &rustlib,
+        target,
+        &|target| rustup_has(cache, target),
+        &|args| rustup(cache, args),
+        out,
+        err,
+    )
 }
 
 /// One rustup subcommand's outcome: whether it succeeded, and what it printed.
@@ -898,6 +1018,7 @@ type RustupRun<'a> = &'a dyn Fn(&[&str]) -> Option<(bool, String)>;
 /// success while the target stays absent is CLOUD-220's measured shape, and no
 /// rustup a test can run produces it on demand; probes handed in can.
 fn install_target(
+    cache: &crate::run_cache::ParseCache,
     rustlib: &Path,
     target: &str,
     has: &dyn Fn(&str) -> Option<bool>,
@@ -912,7 +1033,7 @@ fn install_target(
         )?;
         return Ok(ExitCode::Internal);
     };
-    match rustup_target(rustlib, target, installed) {
+    match rustup_target(cache.files(), rustlib, target, installed) {
         RustupTarget::Installed => {
             writeln!(out, "doctor target: {target} already installed")?;
             return Ok(ExitCode::Success);
@@ -922,7 +1043,7 @@ fn install_target(
                 out,
                 "doctor target: {target} is half-installed — purging the residue before reinstalling"
             )?;
-            purge(rustlib, target);
+            purge(cache, rustlib, target);
         }
         RustupTarget::Missing => writeln!(out, "doctor target: {target} missing — installing")?,
     }
@@ -982,14 +1103,37 @@ const EGRESS_NEVER_FENCED_HOST: &str = "egress-probe.invalid";
 /// Asking the narrower question first would report a fully bypassed container as
 /// partially fenced.
 #[must_use]
-pub fn diagnose_egress() -> Egress {
-    if crate::fetch::is_direct(EGRESS_NEVER_FENCED_HOST) {
+pub fn diagnose_egress(
+    cache: &crate::run_cache::ParseCache,
+    answering: &crate::fetch::Answering,
+) -> Egress {
+    // The route the run states (AU30): its proxy and bypass list.
+    let route = answering.clone().with_env(cache.env().into_owned());
+    egress_of(
+        crate::fetch::is_direct(&route, EGRESS_NEVER_FENCED_HOST),
+        crate::fetch::is_direct(&route, EGRESS_RESOLVER_HOST),
+        || crate::provision::credential_quiet(cache, answering),
+    )
+}
+
+/// [`diagnose_egress`] over its three readings. The credential is asked LAST
+/// and only for an unfenced proxy, because asking may probe the forge.
+fn egress_of(
+    everything_direct: bool,
+    resolver_direct: bool,
+    credential: impl FnOnce() -> crate::provision::Credential,
+) -> Egress {
+    if everything_direct {
         return Egress::Unproxied;
     }
-    if crate::fetch::is_direct(EGRESS_RESOLVER_HOST) {
+    if resolver_direct {
         return Egress::Partial;
     }
-    Egress::Unfenced
+    if credential() == crate::provision::Credential::Live {
+        Egress::Unfenced
+    } else {
+        Egress::Routed
+    }
 }
 
 /// Whether every tool the manifest DECLARES is actually installed (CLOUD-1683).
@@ -1152,7 +1296,7 @@ struct ProbedInstall {
 #[must_use]
 pub fn installed_tools(probe: &str) -> Option<Vec<String>> {
     let reported: std::collections::BTreeMap<String, Vec<ProbedInstall>> =
-        serde_json::from_str(probe).ok()?;
+        batten_facts::json::from_str(probe).ok()?;
     Some(
         reported
             .into_iter()
@@ -1197,8 +1341,12 @@ pub fn unprovisioned(declared: &[String], installed: &[String]) -> Vec<String> {
 /// a constant here: non-negotiable rule 1, with `document_facts.rs`'s
 /// `no_artifact_name_reaches_the_core` as the gate that enforces it.
 #[must_use]
-pub fn diagnose_toolchain(manifest: &Path, probe: &str) -> Toolchain {
-    let Ok(text) = std::fs::read_to_string(manifest) else {
+pub fn diagnose_toolchain(
+    files: &dyn crate::fsio::files::Files,
+    manifest: &Path,
+    probe: &str,
+) -> Toolchain {
+    let Ok(text) = files.source_text(manifest) else {
         return Toolchain::Unreadable;
     };
     let declared = declared_tools(&text);
@@ -1227,15 +1375,13 @@ pub fn diagnose_toolchain(manifest: &Path, probe: &str) -> Toolchain {
 ///
 /// Reads both files and hashes them; spawns nothing. Length is compared first
 /// only as a short-circuit — two files of different lengths cannot be identical.
-//MUTANT-SUITE crates/batten/tests/it/doctor.rs
-//MUTANT mediator-ignores-the-target-dir|s@^    let built = crate::engine::release_build(dir);$@    let built = dir.join("target").join("release").join(crate::surface::BINARY);@|the_mediator_is_compared_against_the_build_this_tree_actually_writes
 #[must_use]
-pub fn diagnose_mediator(dir: &Path) -> Mediator {
+pub fn diagnose_mediator(cache: &crate::run_cache::ParseCache, dir: &Path) -> Mediator {
     // The tree builds a mediator iff it carries the crate that produces one.
     // Asking the manifest rather than looking for the artifact keeps "a consumer
     // checkout" and "batten's own checkout before its first build" distinct: the
     // second is a could-not-look and the first is not a question at all.
-    if !dir.join("crates/batten/Cargo.toml").is_file() {
+    if !cache.files().is_file(&dir.join("crates/batten/Cargo.toml")) {
         return Mediator::NotApplicable;
     }
     // AND IT IS NOT ASKED UNDER A RELEASE PIN (CLOUD-3120). A tree pinning a
@@ -1244,12 +1390,16 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // the repair this verdict names — the local build — would be a cold
     // `cargo build --release` on every session start for nothing. A source pin,
     // or no pin, still makes the checkout's build the engine to compare against.
-    let release_pinned = crate::worktree_pin(Some(dir))
-        .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Release(_)));
+    let release_pinned = crate::engine::worktree_pin(cache.files(), Some(dir)).is_some_and(|pin| {
+        matches!(
+            crate::engine::PinExt::kind(pin),
+            crate::engine::PinKind::Release(_)
+        )
+    });
     if release_pinned {
         return Mediator::NotApplicable;
     }
-    let Some(resolved) = crate::rules::on_path_verbatim("batten") else {
+    let Some(resolved) = crate::rules::on_path_verbatim(cache, "batten") else {
         return Mediator::Unresolvable;
     };
     // THIS PROCESS'S NAMER, BECAUSE `dir` IS THIS PROCESS'S TREE (CLOUD-2376).
@@ -1267,21 +1417,21 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // described a checkout that cannot exist. Under this repository's own
     // documented worktree setup the verb then answered `Unbuilt` over a built
     // tree and `BuildBehindSource` could never fire at all.
-    let built = crate::engine::release_build(dir);
-    let (Ok(left), Ok(right)) = (std::fs::read(&resolved), std::fs::read(&built)) else {
+    let built = crate::engine::release_build(cache, dir);
+    // STREAMED (S1): either copy unreadable is unbuilt, as the whole reads
+    // answered; two readable copies compare chunk by chunk.
+    let copies = (cache.files().open(&resolved), cache.files().open(&built));
+    let (Ok(installed), Ok(release)) = copies else {
         return Mediator::Unbuilt;
     };
-    if left.len() != right.len() {
-        return Mediator::Stale;
-    }
-    if crate::receipt::hex_sha256(&left) != crate::receipt::hex_sha256(&right) {
+    if !crate::fsio::stream::same_contents_of(Ok(installed), Ok(release)) {
         return Mediator::Stale;
     }
     // THE INSTALL MATCHES THE BUILD — WHICH SAYS NOTHING ABOUT THE SOURCE
     // (CLOUD-1630). Asked only here, on the arm where the two copies agree,
     // because that is the only arm where this question is still open: where they
     // differ, `Stale` already names a repair that subsumes a rebuild.
-    if build_is_behind_source(dir, &built) {
+    if build_is_behind_source(cache.files(), dir, &built) {
         return Mediator::BuildBehindSource;
     }
     Mediator::Current
@@ -1301,8 +1451,8 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
 ///
 /// A read, with no spawn: `metadata` only, so it stays inside `Effect::Read` for
 /// [`diagnose_mediator`]'s own stated reason.
-fn build_is_behind_source(dir: &Path, built: &Path) -> bool {
-    let Ok(artifact) = built.metadata().and_then(|meta| meta.modified()) else {
+fn build_is_behind_source(files: &dyn crate::fsio::files::Files, dir: &Path, built: &Path) -> bool {
+    let Some(artifact) = files.modified(built) else {
         return false;
     };
     // The manifests are sources too: a dependency bump or a version change
@@ -1314,12 +1464,12 @@ fn build_is_behind_source(dir: &Path, built: &Path) -> bool {
     ];
     if manifests
         .iter()
-        .filter_map(|at| at.metadata().and_then(|meta| meta.modified()).ok())
+        .filter_map(|at| files.modified(at))
         .any(|stamp| stamp > artifact)
     {
         return true;
     }
-    newest_source_under(&dir.join("crates")).is_some_and(|newest| newest > artifact)
+    newest_source_under(files, &dir.join("crates")).is_some_and(|newest| newest > artifact)
 }
 
 /// The newest mtime under any `src` directory below `root`, or `None`.
@@ -1328,27 +1478,35 @@ fn build_is_behind_source(dir: &Path, built: &Path) -> bool {
 /// a second member is covered without an edit here. Anything outside a `src`
 /// directory is skipped, which is the `tests/` exclusion the caller's doc
 /// explains.
-fn newest_source_under(root: &Path) -> Option<std::time::SystemTime> {
-    fn walk(at: &Path, in_src: bool, newest: &mut Option<std::time::SystemTime>) {
-        let Ok(entries) = std::fs::read_dir(at) else {
+fn newest_source_under(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+) -> Option<std::time::SystemTime> {
+    fn walk(
+        files: &dyn crate::fsio::files::Files,
+        at: &Path,
+        in_src: bool,
+        newest: &mut Option<std::time::SystemTime>,
+    ) {
+        let Ok(names) = files.list(at) else {
             return;
         };
-        for path in entries.flatten().map(|entry| entry.path()) {
-            if path.is_dir() {
+        for path in names.iter().map(|name| at.join(name)) {
+            if files.is_dir(&path) {
                 // `target/` holds build output, not source, and walking it would
                 // compare the artifact against itself.
                 let name = path.file_name().and_then(|name| name.to_str());
                 if name == Some("target") {
                     continue;
                 }
-                walk(&path, in_src || name == Some("src"), newest);
-            } else if in_src && let Ok(stamp) = path.metadata().and_then(|meta| meta.modified()) {
-                *newest = (*newest).max(Some(stamp));
+                walk(files, &path, in_src || name == Some("src"), newest);
+            } else if in_src {
+                *newest = (*newest).max(files.modified(&path));
             }
         }
     }
     let mut newest = None;
-    walk(root, false, &mut newest);
+    walk(files, root, false, &mut newest);
     newest
 }
 
@@ -1365,20 +1523,23 @@ fn newest_source_under(root: &Path) -> Option<std::time::SystemTime> {
 /// repository failed its own `doctor` (CLOUD-617). Two answers to "is this
 /// program on PATH" is one too many: the probe must agree with the spawn it is
 /// predicting, or it diagnoses a run that would have worked.
-fn on_path(program: &str) -> bool {
+pub(crate) fn on_path(cache: &crate::run_cache::ParseCache, program: &str) -> bool {
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
-        return Path::new(program).is_file();
+        return cache.files().is_file(Path::new(program));
     }
-    crate::rules::on_path_verbatim(program).is_some()
+    crate::rules::on_path_verbatim(cache, program).is_some()
 }
 
-/// The two hooks a commit in this clone must run for the gate to be on its path.
+/// The hooks a commit in this clone must run for the gate to be on its path.
 ///
 /// `pre-commit` runs the gate; `commit-msg` carries the Conventional Commits
 /// check release-plz's semver bump depends on, so leaving it out would assert the
-/// expensive half and not the deciding one. Both are git's own names, which is
-/// what keeps this list generic: every consumer's commit path runs these two.
-pub(crate) const COMMIT_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
+/// expensive half and not the deciding one. `pre-push` is the one point every
+/// commit passes WHATEVER made it: `git revert` and `git cherry-pick` commit
+/// through the sequencer, which runs no `commit-msg`, and a `Revert "…"` subject
+/// reached `verify` unjudged that way. All three are git's own names, which is
+/// what keeps this list generic: every consumer's commit path runs them.
+pub(crate) const COMMIT_HOOKS: [&str; 3] = ["pre-commit", "commit-msg", "pre-push"];
 
 /// The stable reason id for a commit path that does not run the gate.
 const COMMIT_HOOK_MISSING: &str = "commit-hook-missing";
@@ -1402,8 +1563,11 @@ const COMMIT_HOOK_MISSING: &str = "commit-hook-missing";
 /// `None` is could-not-look and never an empty answer: a directory that is not a
 /// repository has already been reported by [`GIT_REPO`], and manufacturing a
 /// second failure from it would double-count one fault.
-pub(crate) fn hooks_dir(dir: &Path) -> Option<std::path::PathBuf> {
-    if let Ok(Some(configured)) = crate::git::config_value(dir, "core.hooksPath")
+pub(crate) fn hooks_dir(
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+) -> Option<std::path::PathBuf> {
+    if let Ok(Some(configured)) = crate::git::config_value(env, dir, "core.hooksPath")
         && !configured.trim().is_empty()
     {
         let at = Path::new(configured.trim());
@@ -1413,7 +1577,7 @@ pub(crate) fn hooks_dir(dir: &Path) -> Option<std::path::PathBuf> {
             crate::git::repo_root(dir).ok()?.join(at)
         });
     }
-    Some(Path::new(&crate::git::common_dir(dir).ok()?).join("hooks"))
+    Some(Path::new(&crate::git::common_dir(env, dir).ok()?).join("hooks"))
 }
 
 /// Whether `at` is a file this checkout's git would actually run.
@@ -1438,15 +1602,56 @@ fn is_runnable_hook(at: &Path) -> bool {
     crate::git::executable_bit_or(&meta, true)
 }
 
+/// The check's name for available codemods (CLOUD-3135).
+pub const CODEMODS: &str = "codemods";
+
+/// Whether every codemod available here (enabled presets' and `[[codemod]]`
+/// rows') is already applied: each is dry-run lazily, and one that would still
+/// rewrite a file is named as `<name>:<files>`, which `batten codemod run
+/// <name>` applies. A config that does not load names nothing here: the
+/// `config` check already reports it.
+#[must_use]
+pub fn diagnose_codemods(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
+    let Ok(root) = git::repo_root(dir) else {
+        return Check::passed(CODEMODS);
+    };
+    let Ok(config) = crate::config::load(cache, &root.join(crate::config_model::CONFIG_FILE))
+    else {
+        return Check::passed(CODEMODS);
+    };
+    // A TREE RECIPE IS A RESTRUCTURING CHOSEN, NEVER A MIGRATION OWED: dry-
+    // running one parses the whole tree, so the diagnosis skips it.
+    let pending: Vec<String> = crate::codemod_recipe::available(cache.files(), &root, &config)
+        .iter()
+        .filter(|recipe| {
+            recipe
+                .text
+                .as_deref()
+                .and_then(|text| crate::codemod_recipe::parse(&recipe.file, text).ok())
+                .is_some_and(|parsed| parsed.tree.is_empty())
+        })
+        .filter_map(|recipe| {
+            crate::codemod_recipe::run_available(&cache.env(), cache.files(), recipe, &root, false)
+                .ok()
+                .filter(|ran| ran.rewritten > 0)
+                .map(|ran| format!("{}:{}", recipe.name, ran.rewritten))
+        })
+        .collect();
+    if pending.is_empty() {
+        Check::passed(CODEMODS)
+    } else {
+        Check::failed_naming(CODEMODS, "codemod-pending", pending)
+    }
+}
+
 /// The bare report's `config` check (CLOUD-1428), and `doctor config`'s whole
 /// answer.
 ///
 /// One predicate reached from both, on [`diagnose_commit_gate`]'s reason: a
 /// startup row asks it alone, and a second reading could drift from the report.
 #[must_use]
-//MUTANT dropped-rows-pass|s@Check::failed(CONFIG, "config-rows-dropped")@Check::passed(CONFIG)@|doctor_config_fails_on_a_row_this_build_cannot_resolve
-pub fn diagnose_config(dir: &Path) -> Check {
-    match config::load(&dir.join(config::CONFIG_FILE)) {
+pub fn diagnose_config(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
+    match config::load(cache, &dir.join(crate::config_model::CONFIG_FILE)) {
         // Loading proves the file parses and the version gates pass; resolving
         // proves the §8 chain (including a `batten.local.toml`) is coherent too.
         // Both are wanted — a config that parses but whose local override is
@@ -1458,14 +1663,18 @@ pub fn diagnose_config(dir: &Path) -> Check {
         // green `doctor` over one is the same vacuous pass one layer along.
         // This is the arm that gives the drop an exit code rather than a
         // message: `config show` names the rows, and nothing else was reading.
-        Ok(config) if !config.unresolvable.is_empty() => {
+        Ok(config) if !config.unresolvable().is_empty() => {
             Check::failed(CONFIG, "config-rows-dropped")
         }
-        Ok(_) => match resolve::resolve(dir, &crate::Overrides::default()) {
+        Ok(_) => match resolve::resolve(cache, dir, &crate::Overrides::default()) {
             Ok(_) => Check::passed(CONFIG),
             Err(_) => Check::failed(CONFIG, "config-unresolvable"),
         },
-        Err(_) if !dir.join(config::CONFIG_FILE).exists() => {
+        Err(_)
+            if !cache
+                .files()
+                .exists(&dir.join(crate::config_model::CONFIG_FILE)) =>
+        {
             Check::failed(CONFIG, "config-missing")
         }
         Err(_) => Check::failed(CONFIG, "config-invalid"),
@@ -1497,8 +1706,8 @@ pub fn diagnose_config(dir: &Path) -> Check {
 /// failed on, and reading "I cannot tell" as "the gate is bypassed" would redden
 /// every checkout on a machine where the read failed for an unrelated reason.
 #[must_use]
-pub fn diagnose_commit_gate(dir: &Path) -> Check {
-    let Some(hooks) = hooks_dir(dir) else {
+pub fn diagnose_commit_gate(env: &batten_ambient::host::HostEnv, dir: &Path) -> Check {
+    let Some(hooks) = hooks_dir(env, dir) else {
         return Check::passed(COMMIT_GATE);
     };
     let missing: Vec<String> = COMMIT_HOOKS
@@ -1526,8 +1735,6 @@ pub fn diagnose_commit_gate(dir: &Path) -> Check {
 // loop, where a check stuck on `ok` reports the row provisioned, `--repair`
 // never runs its argv, and the fixture's hooks stay absent. That is also what
 // makes the declared precondition load-bearing rather than decorative.
-//MUTANT-SUITE crates/batten/tests/it/startup.rs
-//MUTANT hooks-check-reports-without-deciding|s@^        Check::failed_naming(COMMIT_GATE, COMMIT_HOOK_MISSING, missing)$@        Check::passed(COMMIT_GATE)@|a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them
 
 /// The check the declared transcript earns, or `None` where none is declared
 /// (CLOUD-1035).
@@ -1540,13 +1747,18 @@ pub fn diagnose_commit_gate(dir: &Path) -> Check {
 ///
 /// The reason ids are `Capability`'s own labels rather than new spellings, so a
 /// reader who has seen one in a `-J` document sees the same token here.
-fn transcript_reason(root: &Path) -> Option<Check> {
-    let declared = resolve::resolve(root, &crate::Overrides::default())
+fn transcript_reason(cache: &crate::run_cache::ParseCache, root: &Path) -> Option<Check> {
+    let declared = resolve::resolve(cache, root, &crate::Overrides::default())
         .ok()?
         .transcript?;
     let configured = declared.path.clone()?;
     Some(
-        match crate::transcript::resolve(root, Some(configured.as_str()), declared.harness) {
+        match crate::transcript::resolve(
+            cache.files(),
+            root,
+            Some(configured.as_str()),
+            declared.harness,
+        ) {
             // POINTER-ONLY: the capability carries a `<label>:<line>` and this
             // takes none of it. The reason id says WHAT is wrong; the line is the
             // rule-4 payload a diagnostic must not republish.
@@ -1599,8 +1811,12 @@ fn transcript_reason(root: &Path) -> Option<Check> {
 /// change what every one of its callers decides, including the repair whose
 /// narrowness is what bounds its cost. Asked here as its own question, over the
 /// same file, with no spawn: `doctor` is a `read` verb and may not ask the pin.
-fn record_is_absent(root: &Path) -> bool {
-    !crate::pinned::record_exists(root)
+fn record_is_absent(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    !crate::pinned::record_exists(files, env, root)
 }
 
 /// Whether the project's pin provides this program (CLOUD-1324).
@@ -1617,9 +1833,14 @@ fn record_is_absent(root: &Path) -> bool {
 /// A record that cannot answer leaves the program to the `PATH` probe alone,
 /// which is the conservative direction: it reports a program the spawn might
 /// still recover, rather than hiding one that is genuinely gone.
-fn provided_by_pin(dir: &Path, program: &str) -> bool {
+fn provided_by_pin(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    dir: &Path,
+    program: &str,
+) -> bool {
     matches!(
-        crate::pinned::cached(dir),
+        crate::pinned::cached(files, env, dir),
         crate::facts::Look::Is(ref programs) if programs.contains(program)
     )
 }
@@ -1635,8 +1856,14 @@ fn provided_by_pin(dir: &Path, program: &str) -> bool {
 /// * **The pin**, because nothing a toolchain manager provides is on bare
 ///   `PATH` — nor should it be — and without this arm every pinned program
 ///   reads as missing and the whole check is noise.
-fn command_program_resolves(dir: &Path, program: &str) -> bool {
-    crate::rules::is_own_image(program) || on_path(program) || provided_by_pin(dir, program)
+fn command_program_resolves(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    program: &str,
+) -> bool {
+    crate::rules::is_own_image(program)
+        || on_path(cache, program)
+        || provided_by_pin(cache.files(), &cache.env(), dir, program)
 }
 
 /// Whether a handler's declared program is something that could be spawned.
@@ -1663,14 +1890,18 @@ fn command_program_resolves(dir: &Path, program: &str) -> bool {
 /// `PATH` it failed a row the dispatch would have run, and pushed rows into a
 /// one-line task wrapper purely to satisfy this probe. The doctor asking is
 /// itself that image.
-fn handler_program_resolves(dir: &Path, program: &str) -> bool {
+fn handler_program_resolves(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    program: &str,
+) -> bool {
     if crate::rules::is_own_image(program) {
         return true;
     }
     if program.contains([std::path::MAIN_SEPARATOR, '/']) {
-        return dir.join(program).is_file();
+        return cache.files().is_file(&dir.join(program));
     }
-    on_path(program)
+    on_path(cache, program)
 }
 
 /// Diagnose the repository rooted at `dir`.
@@ -1679,10 +1910,11 @@ fn handler_program_resolves(dir: &Path, program: &str) -> bool {
 /// error, because a diagnostic that aborts on the first problem reports one
 /// symptom when the operator wants the list.
 #[must_use]
-pub fn diagnose(dir: &Path) -> Report {
+pub fn diagnose(cache: &crate::run_cache::ParseCache, dir: &Path) -> Report {
     let mut checks = Vec::new();
 
-    checks.push(diagnose_config(dir));
+    checks.push(diagnose_config(cache, dir));
+    checks.push(diagnose_codemods(cache, dir));
 
     checks.push(match git::repo_root(dir) {
         Ok(_) => Check::passed(GIT_REPO),
@@ -1693,9 +1925,8 @@ pub fn diagnose(dir: &Path) -> Report {
     // covered too — those are gates a run actually applies. A config that did
     // not load reports no rules rather than a second failure: `config` above
     // already named that, and repeating it would double-count one problem.
-    let rules = resolve::resolve(dir, &crate::Overrides::default())
-        .map(|resolved| resolved.rules)
-        .unwrap_or_default();
+    let rules = resolve::resolve(cache, dir, &crate::Overrides::default())
+        .map_or_default(|resolved| resolved.rules);
     //
     // NAMED rather than counted (CLOUD-1317). `any()` answered whether SOME
     // declared program was unreachable, which is true or false and actionable
@@ -1707,7 +1938,7 @@ pub fn diagnose(dir: &Path) -> Report {
     let unreachable: Vec<String> = rules
         .iter()
         .filter_map(Rule::program)
-        .filter(|program| !command_program_resolves(dir, program))
+        .filter(|program| !command_program_resolves(cache, dir, program))
         .map(str::to_owned)
         .collect();
     let unreachable_names = unreachable.clone();
@@ -1749,13 +1980,17 @@ pub fn diagnose(dir: &Path) -> Report {
     // that stopped validating is repaired by re-resolving it, and one that never
     // existed in a session that needs it means the session-start resolution did
     // not happen or was undone. Same channel, different first move.
-    checks.push(if crate::pinned::record_is_stale(dir) {
-        Check::failed(PIN_RECORD, "pin-record-stale")
-    } else if record_is_absent(dir) && !unreachable_names.is_empty() {
-        Check::failed_naming(PIN_RECORD, "pin-record-absent", unreachable_names)
-    } else {
-        Check::passed(PIN_RECORD)
-    });
+    checks.push(
+        if crate::pinned::record_is_stale(cache.files(), &cache.env(), dir) {
+            Check::failed(PIN_RECORD, "pin-record-stale")
+        } else if record_is_absent(cache.files(), &cache.env(), dir)
+            && !unreachable_names.is_empty()
+        {
+            Check::failed_naming(PIN_RECORD, "pin-record-absent", unreachable_names)
+        } else {
+            Check::passed(PIN_RECORD)
+        },
+    );
 
     // THE DECLARED EVIDENCE CAPABILITY, REPORTED WHERE SOMEBODY IS ALREADY
     // LOOKING (CLOUD-1035).
@@ -1784,36 +2019,27 @@ pub fn diagnose(dir: &Path) -> Report {
     // evidence substrate is a laundering surface: an agent blocked by its own
     // record runs it, the record changes, the gate goes green, and after the fact
     // repair and concealment are indistinguishable. Visibility, not recovery.
-    if let Some(reason) = transcript_reason(dir) {
+    if let Some(reason) = transcript_reason(cache, dir) {
         checks.push(reason);
     }
 
-    // The handler table, off the same resolved config. `today` is read once
-    // here — the boundary — and passed down, so the predicate itself stays a
-    // pure function of its inputs and the suite can drive any date it likes.
-    let handlers = resolve::resolve(dir, &crate::Overrides::default())
+    // The handler table, off the same resolved config. No date decides a
+    // handler's standing (CLOUD-2973): its owner names the issue retiring it.
+    let handlers = resolve::resolve(cache, dir, &crate::Overrides::default())
         .ok()
         .and_then(|resolved| resolved.hook.map(|hook| hook.handlers))
         .unwrap_or_default();
-    //
-    // A clock that cannot be read is COULD NOT LOOK, so the dated half is
-    // skipped and the rest still runs: `waiver::today` errors only when the
-    // system clock predates the Unix epoch, and reading that as "every handler
-    // is overdue" would redden every checkout on a misconfigured machine.
     checks.push(
         handlers
             .iter()
             .find_map(|handler| {
-                crate::waiver::today()
-                    .ok()
-                    .and_then(|today| handler.transitional_defect(today))
-                    .or_else(|| {
-                        handler
-                            .run
-                            .first()
-                            .filter(|program| !handler_program_resolves(dir, program))
-                            .map(|_| "handler-program-unresolvable")
-                    })
+                handler.transitional_defect().or_else(|| {
+                    handler
+                        .run
+                        .first()
+                        .filter(|program| !handler_program_resolves(cache, dir, program))
+                        .map(|_| "handler-program-unresolvable")
+                })
             })
             .map_or_else(
                 || Check::passed(HOOK_HANDLERS),
@@ -1830,7 +2056,7 @@ pub fn diagnose(dir: &Path) -> Report {
     //
     // `Unsurveyed` is a FAILED check rather than a passed one, which is the
     // whole reason the column has two variants. An absence of data reading as
-    // an absence of capability is the trap `hook::Harness::operation_of`
+    // an absence of capability is the trap `crate::config_model::Harness::operation_of`
     // records for Gemini and Copilot, and a diagnostic that reported "no plan
     // tool" for a host nobody has looked at would be repeating it in the one
     // place an operator goes to find out what is true.
@@ -1847,7 +2073,7 @@ pub fn diagnose(dir: &Path) -> Report {
     // What it does catch is a harness added with neither a fetch nor an owner,
     // which is the moment the gap becomes invisible.
     checks.push(
-        if crate::hook::Harness::ALL.iter().any(|harness| {
+        if crate::config_model::Harness::ALL.iter().any(|harness| {
             matches!(
                 harness.capabilities().plan_tools,
                 crate::hook::PlanTools::Unsurveyed(owner) if owner.is_empty()
@@ -1859,16 +2085,89 @@ pub fn diagnose(dir: &Path) -> Report {
         },
     );
 
+    // THE WIRING CENSUS, ON THE SURFACES THE TREE AND THE LIVE SESSION OWN
+    // (CLOUD-2676). Merged `$HOME` findings are dropped and stay in `doctor
+    // hooks`: a world property in `diagnose` is what turned
+    // `this_repository_is_healthy` red once, and a user-level registration is
+    // exactly one.
+    checks.push(hook_wiring_check(cache, dir));
+    checks.push(rule_loaders_check(cache, dir));
+
     // The working-tree authority: `doctor` diagnoses the checkout in front of
     // it, so it does not take a base ref.
-    let config_epoch = crate::epoch::compute(dir, None).ok();
+    let config_epoch = crate::epoch::compute(cache, dir, None).ok();
 
     Report {
         version: config::VERSION,
         config_epoch,
         ok: checks.iter().all(|check| check.ok),
         checks,
+        suggestions: diagnose_suggestions(cache, dir),
     }
+}
+
+/// The presets this checkout's files call for and no row enables (task #49):
+/// a language preset is offered here, never switched on by detection.
+///
+/// Empty where the config does not load or the tree cannot be listed: a
+/// suggestion is advice, so a checkout this cannot read is offered nothing
+/// rather than failed.
+fn diagnose_suggestions(cache: &crate::run_cache::ParseCache, dir: &Path) -> Vec<&'static str> {
+    let Ok(root) = git::repo_root(dir) else {
+        return Vec::new();
+    };
+    let Ok(config) = config::load(cache, &root.join(crate::config_model::CONFIG_FILE)) else {
+        return Vec::new();
+    };
+    let (Ok(tracked), Ok(table)) = (
+        git::tracked_paths(&cache.env(), &root),
+        crate::file_types::Table::defaults(),
+    ) else {
+        return Vec::new();
+    };
+    let enabled: BTreeSet<&str> = config
+        .rules()
+        .iter()
+        .filter_map(|rule| rule.preset.as_deref())
+        .collect();
+    preset_suggestions(tracked.iter().map(String::as_str), &enabled, &table)
+}
+
+/// Each suggested preset whose `suggest_for` names a type some path in
+/// `tracked` is, and that `enabled` does not hold, in catalog order.
+///
+/// Stops reading paths once every type any candidate names has been seen.
+#[must_use]
+pub fn preset_suggestions<'a>(
+    tracked: impl IntoIterator<Item = &'a str>,
+    enabled: &BTreeSet<&str>,
+    table: &crate::file_types::Table,
+) -> Vec<&'static str> {
+    let candidates: Vec<&crate::preset_catalog::Manifest> = crate::preset_catalog::MANIFESTS
+        .iter()
+        .filter(|manifest| manifest.suggested && !enabled.contains(manifest.name))
+        .filter(|manifest| !manifest.suggest_for.is_empty())
+        .collect();
+    let mut wanted: BTreeSet<&str> = candidates
+        .iter()
+        .flat_map(|manifest| manifest.suggest_for.iter().copied())
+        .collect();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    for path in tracked {
+        if wanted.is_empty() {
+            break;
+        }
+        for kind in table.of(Path::new(path)) {
+            if let Some(found) = wanted.take(kind.as_str()) {
+                seen.insert(found);
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .filter(|manifest| manifest.suggest_for.iter().any(|kind| seen.contains(kind)))
+        .map(|manifest| manifest.name)
+        .collect()
 }
 
 /// One wiring finding: the event it is about, and a stable reason id.
@@ -1883,6 +2182,70 @@ pub struct WiringFinding {
     pub event: String,
     /// The stable reason id.
     pub reason: &'static str,
+    /// Which surface this is about, as a pointer token and never an absolute
+    /// path (CLOUD-2676): the repo-relative file for a committed finding, or
+    /// `~/<file>` for a merged one. `~/`-relative is byte-stable across machines.
+    pub file: String,
+    /// The one command that repairs this finding, from [`fix_for`].
+    pub fix: String,
+}
+
+/// The one-line repair for a wiring finding (CLOUD-2676).
+///
+/// Three groups. A missing file or registration is what `wiring register --all`
+/// adds; anything wrong WITH batten's entries is restored from the derivation,
+/// because `add_missing` only adds; a merged registration is `reclaim`'s.
+fn fix_for(reason: &str, harness: crate::config_model::Harness) -> String {
+    match reason {
+        FILE_MISSING | EVENT_UNREGISTERED => "batten wiring register --all".to_owned(),
+        EVENT_UNDERIVED
+        | EVENT_REGISTERED_N_TIMES
+        | MATCHER_NARROWS
+        | COMMAND_DRIFT
+        | SIBLING_REGISTERED
+        | FILE_UNREADABLE => {
+            format!("batten generate hooks --harness {}", harness.as_str())
+        }
+        MERGED_REGISTRATION | MERGED_SIBLING => "batten wiring reclaim".to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// Plain `doctor`'s `hook-wiring` check: fails when any wiring finding remains
+/// after dropping the ones on a merged home surface (CLOUD-2676).
+fn hook_wiring_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
+    let unwired = diagnose_hooks(cache, dir)
+        .harnesses
+        .into_iter()
+        .flat_map(|harness| harness.findings)
+        .filter(|finding| !finding.file.starts_with("~/"))
+        .count();
+    if unwired == 0 {
+        Check::passed(HOOK_WIRING)
+    } else {
+        Check::failed(HOOK_WIRING, "hook-wiring-unwired")
+    }
+}
+
+/// Plain `doctor`'s wiring check name.
+const HOOK_WIRING: &str = "hook-wiring";
+
+/// Plain `doctor`'s rule-loader check name (task #49 step 7).
+const RULE_LOADERS: &str = "rule-loaders";
+
+/// Plain `doctor`'s `rule-loaders` check: fails when a host's native rule
+/// loader is missing, differs from what its document's `batten.governs`
+/// renders, or is a rendered file no document derives any more; repaired by
+/// `batten wiring register --all`. A checkout whose config does not load is
+/// the `config` check's to report, so it passes here.
+fn rule_loaders_check(cache: &crate::run_cache::ParseCache, dir: &Path) -> Check {
+    let Ok(root) = git::repo_root(dir) else {
+        return Check::passed(RULE_LOADERS);
+    };
+    match crate::rule_loaders::owed_at(cache, cache.files(), &root, true) {
+        Ok(owed) if !owed.is_empty() => Check::failed(RULE_LOADERS, "rule-loaders-drift"),
+        Ok(_) | Err(_) => Check::passed(RULE_LOADERS),
+    }
 }
 
 /// One harness's wiring diagnosis.
@@ -1955,7 +2318,7 @@ pub struct HarnessWiring {
     /// one, or a simply absent one — and no reader could tell which, so the
     /// collapse this field exists to prevent was reproduced one level down. The
     /// siblings below split them, and [`MergedTally::partitions`] asserts their
-    /// sum against [`hook::Harness::merge_surfaces`]'s own length, so a fifth
+    /// sum against [`crate::config_model::Harness::merge_surfaces`]'s own length, so a fifth
     /// disposition cannot be added without landing somewhere countable.
     pub merged_surfaces_read: usize,
     /// Merged surfaces this host declares that are not present on disk.
@@ -2160,11 +2523,37 @@ const FILE_UNREADABLE: &str = "hook-wiring-file-unreadable";
 /// whether a command mentions batten at all, and whether it actually reaches the
 /// engine is decided below, where a wrong answer is a finding rather than a
 /// silence.
+#[cfg(test)]
+fn diagnose_harness(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    exclusive: bool,
+) -> Option<HarnessWiring> {
+    let cache = crate::run_cache::ParseCache::off();
+    diagnose_harness_in(
+        files,
+        dir,
+        harness,
+        exclusive,
+        &|| hook::home_dir(&cache),
+        &|key| cache.env().var_os(key),
+    )
+}
+
+/// [`diagnose_harness`] over an injected home and environment (CLOUD-2904).
 #[allow(
     clippy::too_many_lines,
     reason = "one harness's diagnosis reads as one sequence: locate the file, judge               batten's entries per derived event, then the rest of the surface. Splitting               it would thread `findings`, `registrations` and `siblings` through helpers               that exist only to satisfy a line count, and each of the three phases is               already commented as its own step."
 )]
-fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Option<HarnessWiring> {
+fn diagnose_harness_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    exclusive: bool,
+    home: &dyn Fn() -> Option<std::path::PathBuf>,
+    env: &hook::EnvRead<'_>,
+) -> Option<HarnessWiring> {
     let wiring = harness.wiring()?;
     let path = match wiring.file {
         hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
@@ -2188,9 +2577,18 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
     // counter names, which is the collapse the split counters were added to
     // remove one level down. It would also break `MergedTally::partitions`: the
     // five must sum to `merge_surfaces().len()`, and five zeroes do not.
+    let finish = |findings: &mut Vec<WiringFinding>, merged: Vec<WiringFinding>| {
+        for finding in findings.iter_mut() {
+            path.clone_into(&mut finding.file);
+        }
+        findings.extend(merged);
+        for finding in findings.iter_mut() {
+            finding.fix = fix_for(finding.reason, harness);
+        }
+    };
     let row = |mut findings: Vec<WiringFinding>, registrations, siblings| {
-        let merged = diagnose_merged(dir, harness, &command, exclusive);
-        findings.extend(merged.findings);
+        let merged = diagnose_merged(files, dir, harness, &command, exclusive, home, env);
+        finish(&mut findings, merged.findings);
         HarnessWiring {
             harness: harness.as_str(),
             registrations,
@@ -2211,11 +2609,13 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
     // has no file on it is unwired, which is the state this check exists to
     // report — reading "nothing to compare" as "nothing wrong" is the shape the
     // gate keeps re-meeting.
-    let Ok(raw) = std::fs::read_to_string(dir.join(path)) else {
+    let Ok(raw) = files.source_text(&dir.join(path)) else {
         return Some(row(
             vec![WiringFinding {
                 event: String::new(),
                 reason: FILE_MISSING,
+                file: String::new(),
+                fix: String::new(),
             }],
             0,
             0,
@@ -2226,12 +2626,14 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
             vec![WiringFinding {
                 event: String::new(),
                 reason: FILE_UNREADABLE,
+                file: String::new(),
+                fix: String::new(),
             }],
             0,
             0,
         ))
     };
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw) else {
         return unreadable();
     };
     let Some(events) = committed_events(&document, wiring.file) else {
@@ -2244,8 +2646,7 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
         let mut here = 0;
         for (matcher, entry) in events
             .get(*spelling)
-            .map(entries_under)
-            .unwrap_or_default()
+            .map_or_default(|value| entries_under(value, harness.entry_shape()))
             .into_iter()
             .filter(|(_, entry)| entry.contains("batten"))
         {
@@ -2255,6 +2656,8 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
                 findings.push(WiringFinding {
                     event: (*spelling).to_owned(),
                     reason: MATCHER_NARROWS,
+                    file: String::new(),
+                    fix: String::new(),
                 });
             }
             // STRUCTURAL, not a substring: `reaches_engine` states why, and the
@@ -2263,6 +2666,8 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
                 findings.push(WiringFinding {
                     event: (*spelling).to_owned(),
                     reason: COMMAND_DRIFT,
+                    file: String::new(),
+                    fix: String::new(),
                 });
             }
         }
@@ -2273,20 +2678,28 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
             findings.push(WiringFinding {
                 event: (*spelling).to_owned(),
                 reason: EVENT_UNREGISTERED,
+                file: String::new(),
+                fix: String::new(),
             });
         } else if here > 1 {
             findings.push(WiringFinding {
                 event: (*spelling).to_owned(),
                 reason: EVENT_REGISTERED_N_TIMES,
+                file: String::new(),
+                fix: String::new(),
             });
         }
     }
 
-    // Everything else on the surface: a batten entry under an event the
-    // derivation does not emit, and the sibling count.
-    let spellings: Vec<&str> = derived.iter().map(|(_, spelling)| *spelling).collect();
+    // Everything else on the surface: a batten entry under an event the host
+    // does not emit, and the sibling count. Judged against what the derivation
+    // ADMITS (every event the host emits), not what it registers by default:
+    // a consumer that puts Batten on the whole surface is not underived
+    // (CLOUD-2581). `derived` above stays the required set.
+    let admitted = wiring.admits(harness);
+    let spellings: Vec<&str> = admitted.iter().map(|(_, spelling)| *spelling).collect();
     for (event, value) in events.iter() {
-        for (_, entry) in entries_under(value) {
+        for (_, entry) in entries_under(value, harness.entry_shape()) {
             if !entry.contains("batten") {
                 siblings += 1;
                 // COUNTED ALWAYS, REFUSED ONLY UNDER THE DECLARATION. The count
@@ -2297,6 +2710,8 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
                     findings.push(WiringFinding {
                         event: event.clone(),
                         reason: SIBLING_REGISTERED,
+                        file: String::new(),
+                        fix: String::new(),
                     });
                 }
             } else if !spellings.contains(&event.as_str()) {
@@ -2304,6 +2719,8 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
                 findings.push(WiringFinding {
                     event: event.clone(),
                     reason: EVENT_UNDERIVED,
+                    file: String::new(),
+                    fix: String::new(),
                 });
             }
         }
@@ -2316,8 +2733,8 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
     // Absent is the ordinary case and never a finding: most machines carry no
     // launcher file, and a check that went red for its absence would be red on
     // every developer's box for a state nobody can fix.
-    let merged = diagnose_merged(dir, harness, &command, exclusive);
-    findings.extend(merged.findings);
+    let merged = diagnose_merged(files, dir, harness, &command, exclusive, home, env);
+    finish(&mut findings, merged.findings);
 
     Some(HarnessWiring {
         harness: harness.as_str(),
@@ -2362,7 +2779,7 @@ fn diagnose_harness(dir: &Path, harness: hook::Harness, exclusive: bool) -> Opti
 /// Clause (a) matches on the token's file **stem**, so an absolute path and a
 /// `.exe` both pass while `batten-hook.sh` stays drift for a consumer's launcher
 /// column to answer for.
-fn reaches_engine(entry: &str, harness: hook::Harness) -> bool {
+fn reaches_engine(entry: &str, harness: crate::config_model::Harness) -> bool {
     // (b) No shell control operator anywhere in the entry. Checked over
     // characters rather than the two-character operators, so `&&` and `||` are
     // covered by `&` and `|`.
@@ -2409,7 +2826,7 @@ fn reaches_engine(entry: &str, harness: hook::Harness) -> bool {
 
 /// What one host's merged surfaces amount to, as a partition rather than a pair.
 ///
-/// Every surface [`hook::Harness::merge_surfaces`] declares lands in exactly one
+/// Every surface [`crate::config_model::Harness::merge_surfaces`] declares lands in exactly one
 /// disposition, which is what makes [`MergedTally::partitions`] an invariant
 /// rather than a hope. The pair this replaced could not do that: four different
 /// answers all rendered as `read: 0`.
@@ -2462,21 +2879,28 @@ impl MergedTally {
 /// (non-negotiable rule 1) — but it cannot answer it at all from a number that
 /// fuses siblings with batten's own entries.
 fn diagnose_merged(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
-    harness: hook::Harness,
+    harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
+    home: &dyn Fn() -> Option<std::path::PathBuf>,
+    env: &hook::EnvRead<'_>,
 ) -> MergedTally {
-    use etcetera::BaseStrategy as _;
-
     // Nothing to resolve a home for: the lookup is paid only where it is read.
     if harness.merge_surfaces().is_empty() {
         return MergedTally::default();
     }
-    let home = etcetera::choose_base_strategy()
-        .ok()
-        .map(|strategy| strategy.home_dir().to_path_buf());
-    merged_from(home.as_deref(), dir, harness, command, exclusive)
+    let home = home();
+    merged_from_in(
+        files,
+        home.as_deref(),
+        dir,
+        harness,
+        command,
+        exclusive,
+        env,
+    )
 }
 
 /// [`diagnose_merged`] over a home directory already resolved, or `None` where
@@ -2485,12 +2909,30 @@ fn diagnose_merged(
 /// Split so the unresolvable arm is reachable: a host with no home is one no
 /// test process can become, and its counter is the one that keeps "could not
 /// look" from reading as three other zeroes.
+#[cfg(test)]
 fn merged_from(
+    files: &dyn crate::fsio::files::Files,
     home: Option<&Path>,
     dir: &Path,
-    harness: hook::Harness,
+    harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
+) -> MergedTally {
+    let cache = crate::run_cache::ParseCache::off();
+    merged_from_in(files, home, dir, harness, command, exclusive, &|key| {
+        cache.env().var_os(key)
+    })
+}
+
+/// [`merged_from`] over an injected environment.
+fn merged_from_in(
+    files: &dyn crate::fsio::files::Files,
+    home: Option<&Path>,
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    command: &str,
+    exclusive: bool,
+    env: &hook::EnvRead<'_>,
 ) -> MergedTally {
     let Some(home) = home else {
         let declared = harness.merge_surfaces().len();
@@ -2502,7 +2944,7 @@ fn merged_from(
             ..MergedTally::default()
         };
     };
-    merged_under(home, dir, harness, command, exclusive)
+    merged_under_in(files, home, dir, harness, command, exclusive, env)
 }
 
 /// The counting half of [`diagnose_merged`], with the home directory passed in.
@@ -2511,17 +2953,35 @@ fn merged_from(
 /// cannot be handed, and a counter whose off-by-one nobody can reach from a test
 /// is a counter nobody is holding. `a_surface_is_counted_read_only_once_its_shape_is_a_wiring_file`
 /// drives this seam.
+#[cfg(test)]
 fn merged_under(
+    files: &dyn crate::fsio::files::Files,
     home: &Path,
     dir: &Path,
-    harness: hook::Harness,
+    harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
+) -> MergedTally {
+    let cache = crate::run_cache::ParseCache::off();
+    merged_under_in(files, home, dir, harness, command, exclusive, &|key| {
+        cache.env().var_os(key)
+    })
+}
+
+/// [`merged_under`] over an injected environment.
+fn merged_under_in(
+    files: &dyn crate::fsio::files::Files,
+    home: &Path,
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    command: &str,
+    exclusive: bool,
+    env: &hook::EnvRead<'_>,
 ) -> MergedTally {
     let surfaces = harness.merge_surfaces();
     let mut tally = MergedTally::default();
     for surface in surfaces {
-        let path = home.join(surface);
+        let path = hook::user_config_path_in(harness, home, surface, env);
         // THE SAME FILE IS NOT A SECOND AUTHORITY. Several hosts spell their
         // user-level surface and their project-level one identically, differing
         // only in the directory each is resolved against, so a checkout sitting
@@ -2533,24 +2993,24 @@ fn merged_under(
         // deduplicated surface rendered as `read: 0` — byte-identical to one
         // that is absent, and to one that is unreadable, and to a host with no
         // resolvable home. Four answers, one number.
-        if same_file(&path, &dir.join(surface)) {
+        if files.same_file(&path, &dir.join(surface)) {
             tally.deduplicated += 1;
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&path) else {
+        let Ok(raw) = files.source_text(&path) else {
             // ABSENT AND UNREADABLE ARE DIFFERENT REMEDIES, so they are
             // different counters, exactly as `FILE_MISSING` and
             // `FILE_UNREADABLE` are different reason ids on the committed side.
             // A read that fails over a path that exists is a permission or an
             // IO fault, not an absence.
-            if path.exists() {
+            if files.exists(&path) {
                 tally.unreadable += 1;
             } else {
                 tally.absent += 1;
             }
             continue;
         };
-        let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw) else {
             tally.unreadable += 1;
             continue;
         };
@@ -2573,13 +3033,28 @@ fn merged_under(
         // "looked and found none" and "could not look" have to stay apart, and a
         // counter incremented one step too early makes them the same number.
         tally.read += 1;
+        // BATTEN'S OWN IDENTICAL REGISTRATION ON THE USER SURFACE IS NOT A SECOND
+        // AUTHORITY (CLOUD-2953): the host runs one handler once however many
+        // files define it, and this is the copy every working directory loads.
+        // Only the byte-identical event map is accepted; any other spelling, or
+        // batten on any other merged surface, is still a finding.
+        if harness.user_surface() == Some(*surface)
+            && harness.wiring().is_some_and(|wiring| {
+                batten_facts::json::Value::Object(events.clone().into_owned())
+                    == wiring::owned_events(wiring, harness, &hook::wiring_command(harness))
+            })
+        {
+            continue;
+        }
         for (event, value) in events.iter() {
-            for (_, entry) in entries_under(value) {
+            for (_, entry) in entries_under(value, harness.entry_shape()) {
                 tally.commands += 1;
                 if entry.contains(command) || entry.contains("batten") {
                     tally.findings.push(WiringFinding {
                         event: event.clone(),
                         reason: MERGED_REGISTRATION,
+                        file: format!("~/{surface}"),
+                        fix: String::new(),
                     });
                 } else {
                     // THE SAME SELECTOR THE COMMITTED SIDE USES, deliberately:
@@ -2592,6 +3067,8 @@ fn merged_under(
                         tally.findings.push(WiringFinding {
                             event: event.clone(),
                             reason: MERGED_SIBLING,
+                            file: format!("~/{surface}"),
+                            fix: String::new(),
                         });
                     }
                 }
@@ -2603,10 +3080,10 @@ fn merged_under(
 
 /// Diagnose the hook wiring of every harness the core knows (CLOUD-777).
 ///
-/// **Ranged over [`hook::Harness::ALL`], never a table.** Which harnesses exist
+/// **Ranged over [`crate::config_model::Harness::ALL`], never a table.** Which harnesses exist
 /// is the core's own answer, so a seventh adapter is diagnosed the day it lands
 /// rather than silently omitted — the shape a hand-kept list answers "no" to.
-/// `exit-code` declares no wiring surface and [`hook::Harness::wiring`] returns
+/// `exit-code` declares no wiring surface and [`crate::config_model::Harness::wiring`] returns
 /// `None` for it, which is what excludes it: the neutral contract is an envelope
 /// in and a decision as an exit status out, with no file to register in.
 ///
@@ -2619,20 +3096,34 @@ fn merged_under(
 /// weakest. The `config` check in bare [`diagnose`] is what reports an
 /// unloadable config; this verb does not re-report it.
 #[must_use]
-pub fn diagnose_hooks(dir: &Path) -> WiringReport {
+pub fn diagnose_hooks(cache: &crate::run_cache::ParseCache, dir: &Path) -> WiringReport {
+    diagnose_hooks_in(cache, dir, &|| hook::home_dir(cache), &|key| {
+        cache.env().var_os(key)
+    })
+}
+
+/// [`diagnose_hooks`] over an injected home and environment (CLOUD-2904).
+pub fn diagnose_hooks_in(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    home: &dyn Fn() -> Option<std::path::PathBuf>,
+    env: &hook::EnvRead<'_>,
+) -> WiringReport {
     // ONE RESOLUTION, TWO READINGS. Both the exclusivity flag and the declared
     // disarm targets come off the same load, because a second `resolve` here
     // could observe a different config than the first and the report would then
     // be describing two trees.
-    let resolved = resolve::resolve(dir, &crate::Overrides::default()).ok();
+    let resolved = resolve::resolve(cache, dir, &crate::Overrides::default()).ok();
     let exclusive = resolved
         .as_ref()
         .and_then(|resolved| resolved.hook.as_ref().map(|hook| hook.exclusive))
         .unwrap_or(false);
     let declared = resolved.and_then(|resolved| resolved.wiring);
-    let harnesses: Vec<HarnessWiring> = hook::Harness::ALL
+    let harnesses: Vec<HarnessWiring> = crate::config_model::Harness::ALL
         .iter()
-        .filter_map(|harness| diagnose_harness(dir, *harness, exclusive))
+        .filter_map(|harness| {
+            diagnose_harness_in(cache.files(), dir, *harness, exclusive, home, env)
+        })
         .collect();
     WiringReport {
         version: config::VERSION,
@@ -2641,7 +3132,7 @@ pub fn diagnose_hooks(dir: &Path) -> WiringReport {
         // Fails open to `None`, which is the read-the-disk arm: a store that
         // cannot be reached has told us nothing about a repair, and inventing a
         // zero here would be the false green the field exists to refuse.
-        at_load_siblings: wiring::read_at_load(dir)
+        at_load_siblings: wiring::read_at_load(&cache.env(), cache.files(), dir)
             .ok()
             .flatten()
             .map(|record| record.siblings()),
@@ -2651,17 +3142,11 @@ pub fn diagnose_hooks(dir: &Path) -> WiringReport {
         // diagnosis start disagreeing. No home resolves is an empty list, which
         // is the could-not-look arm — a report with nowhere to look must not
         // claim every declared script is absent.
-        disarmed: declared
-            .as_ref()
-            .map(|rows| {
-                use etcetera::BaseStrategy as _;
-
-                etcetera::choose_base_strategy().map_or_else(
-                    |_| Vec::new(),
-                    |strategy| wiring::disarmed(strategy.home_dir(), &rows.disarm),
-                )
+        disarmed: declared.as_ref().map_or_default(|rows| {
+            home().map_or_else(Vec::new, |home| {
+                wiring::disarmed(cache.files(), &home, &rows.disarm, env)
             })
-            .unwrap_or_default(),
+        }),
     }
 }
 
@@ -2732,12 +3217,23 @@ pub struct Unminted {
 /// pairing between the two is the thing that can drift, and the safe direction is
 /// to speak. `every_session_start_fact_has_a_reader` is the gate that keeps the
 /// arm unreachable.
-fn minted(fact: crate::facts::Fact, root: &Path) -> Option<bool> {
+fn minted(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    fact: crate::facts::Fact,
+    root: &Path,
+) -> Option<bool> {
     use crate::facts::{Fact, Look};
 
     match fact {
-        Fact::Pinned => Some(!matches!(crate::pinned::cached(root), Look::CouldNotLook)),
-        Fact::Tasks => Some(!matches!(crate::taskset::cached(root), Look::CouldNotLook)),
+        Fact::Pinned => Some(!matches!(
+            crate::pinned::cached(files, env, root),
+            Look::CouldNotLook
+        )),
+        Fact::Tasks => Some(!matches!(
+            crate::taskset::cached(files, env, root),
+            Look::CouldNotLook
+        )),
         _ => None,
     }
 }
@@ -2753,8 +3249,13 @@ fn minted(fact: crate::facts::Fact, root: &Path) -> Option<bool> {
 /// Probed against a path that cannot exist, so what this measures is the READER's
 /// presence and never any record's.
 #[must_use]
-pub fn has_session_start_reader(fact: crate::facts::Fact) -> bool {
+pub fn has_session_start_reader(
+    files: &dyn crate::fsio::files::Files,
+    fact: crate::facts::Fact,
+) -> bool {
     minted(
+        files,
+        &batten_ambient::host::HostEnv::default(),
         fact,
         Path::new("/nonexistent/batten-session-start-reader-probe"),
     )
@@ -2776,9 +3277,13 @@ pub fn has_session_start_reader(fact: crate::facts::Fact) -> bool {
 /// repository whose policy will not resolve has a louder problem, `doctor`'s
 /// `config` check is what says so, and reporting every rule as unminted over an
 /// unreadable config would bury that.
-//MUTANT factless-rule-demands-a-fact|s@        for token in bundle.session_start_facts() {@        for token in ["pinned-programs", "tasks"] {@|a_rule_reading_no_session_start_fact_is_not_judged
-//MUTANT every-session-is-could-not-look|s@            if reads.and_then(\x7cfact\x7c minted(fact, dir)) != Some(true) {@            if true {@|a_session_with_every_fact_minted_is_clean
-fn unminted_facts(dir: &Path, resolved: Option<&resolve::Resolved>) -> Vec<Unminted> {
+fn unminted_facts(
+    env: &batten_ambient::host::HostEnv,
+    stores: &dyn batten_facts::unit_store::Stores,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    resolved: Option<&resolve::Resolved>,
+) -> Vec<Unminted> {
     let Some(resolved) = resolved else {
         return Vec::new();
     };
@@ -2786,16 +3291,18 @@ fn unminted_facts(dir: &Path, resolved: Option<&resolve::Resolved>) -> Vec<Unmin
     // the mediated rows is what `hook.rs` does to build the very bundle set this
     // question is about, so asking the same way keeps one answer to "which rules
     // decide a call" rather than two that can disagree.
-    let mediated: Vec<crate::rules::Rule> = resolved
+    let mediated: Vec<crate::config_model::Rule> = resolved
         .rules
         .iter()
-        .filter(|rule| rule.scope == crate::rules::RuleScope::MediatedCall)
+        .filter(|rule| rule.scope == crate::preset_catalog::RuleScope::MediatedCall)
         .cloned()
         .collect();
     if mediated.is_empty() {
         return Vec::new();
     }
+    // A census of its own: doctor reports no evaluator census.
     let Ok(bundles) = crate::policy::load(
+        (env, &std::sync::Arc::default(), stores, files),
         dir,
         &mediated,
         crate::policy::Vocabulary {
@@ -2817,7 +3324,7 @@ fn unminted_facts(dir: &Path, resolved: Option<&resolve::Resolved>) -> Vec<Unmin
     for bundle in &bundles {
         for token in bundle.session_start_facts() {
             let reads = crate::facts::Fact::from_token(token);
-            if reads.and_then(|fact| minted(fact, dir)) != Some(true) {
+            if reads.and_then(|fact| minted(files, env, fact, dir)) != Some(true) {
                 found.push(Unminted {
                     rule: bundle.id().to_owned(),
                     fact: token,
@@ -2839,11 +3346,12 @@ fn unminted_facts(dir: &Path, resolved: Option<&resolve::Resolved>) -> Vec<Unmin
 /// machine with only the per-session leaf missing, which is what a session with
 /// no declared work looks like on a host that creates the store lazily. The
 /// caller has already read the link and established the target is absent.
-//MUTANT-SUITE crates/batten/tests/it/session_drain.rs
-//MUTANT store-absence-reads-unreadable|s@    target.parent().is_some_and(Path::is_dir)@    false@|a_pointer_at_an_unwritten_store_is_zero_and_never_could_not_look
-//MUTANT parent-conjunct-dropped|s@    target.parent().is_some_and(Path::is_dir)@    true@|a_pointer_whose_parent_is_absent_too_stays_could_not_look
-fn store_is_merely_unwritten(target: &Path) -> bool {
-    target.parent().is_some_and(Path::is_dir)
+fn store_is_merely_unwritten(files: &dyn crate::fsio::files::Files, target: &Path) -> bool {
+    target.parent().is_some_and(|parent| {
+        files
+            .meta(parent)
+            .is_ok_and(|meta| meta.kind == crate::fsio::files::Kind::Dir)
+    })
 }
 
 /// What the session's own transcript says about task declarations (CLOUD-1820).
@@ -2887,15 +3395,11 @@ enum TaskEvidence {
 ///
 /// **A TEMPLATE WITHOUT `{session}` CANNOT BE MATCHED** to a session, so it
 /// answers [`TaskEvidence::Unknown`].
-//MUTANT-SUITE crates/batten/tests/it/session_drain.rs
-//MUTANT transcript-zero-ignores-task-calls|s@^    if called {$@    if false {@|a_transcript_that_declared_a_task_never_reads_as_zero
-//MUTANT transcript-zero-on-empty-stream|s@^    if stream.records.is_empty() {$@    if false {@|an_empty_transcript_is_not_evidence
-//MUTANT transcript-zero-any-session|s@^    if expected != target.to_string_lossy() {$@    if false {@|another_sessions_transcript_is_not_evidence
-//MUTANT transcript-partial-line-dropped|s@^    if !partial.trim_ascii().is_empty() {$@    if false {@|a_half_written_task_call_is_not_zero
-//MUTANT transcript-sessionless-template-matches|s@ \x7c\x7c !template.contains("{session}") {$@ {@|a_sessionless_template_is_not_evidence
 fn transcript_evidence(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
-    transcript: &crate::transcript::TranscriptConfig,
+    transcript: &crate::config_model::TranscriptConfig,
     target: &Path,
 ) -> TaskEvidence {
     let (Some(harness), Some(path), Some(template)) = (
@@ -2919,7 +3423,10 @@ fn transcript_evidence(
     // BYTES FIRST, THEN TEXT: a write paused inside a multibyte character leaves
     // a tail that is not UTF-8, and decoding the whole file first would read
     // that torn tail as an unreadable transcript rather than as `Torn`.
-    let Ok(bytes) = std::fs::read(dir.join(path)) else {
+    let Ok(bytes) = files
+        .open(&dir.join(path))
+        .and_then(crate::fsio::stream::whole_bytes_of)
+    else {
         return TaskEvidence::Unknown;
     };
     // The last newline opens the tail rather than closing the body: the trim
@@ -2940,8 +3447,15 @@ fn transcript_evidence(
     let Some(session) = stream.session.as_deref() else {
         return TaskEvidence::Unknown;
     };
-    let expected =
-        crate::transcript::tasks_dir(template, session, std::env::var_os("HOME").as_deref());
+    let expected = crate::transcript::tasks_dir(
+        template,
+        session,
+        cache
+            .env()
+            .var("HOME")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    );
     if expected != target.to_string_lossy() {
         return TaskEvidence::Unknown;
     }
@@ -2970,35 +3484,38 @@ fn transcript_evidence(
 /// either arm: a target that exists and still will not list is could-not-look,
 /// and a link that will not read is no pointer at all, which is not the same
 /// fact as a pointer at nothing.
-//MUTANT-SUITE crates/batten/tests/it/session_drain.rs
-//MUTANT transcript-arm-dropped|s@^        TaskEvidence::NoTaskCall => !resolved.try_exists().unwrap_or(true),$@        TaskEvidence::NoTaskCall => store_is_merely_unwritten(\&resolved),@|a_transcript_with_no_task_call_is_zero_without_a_store_root
-//MUTANT transcript-zero-without-a-transcript|s@^        TaskEvidence::Unknown => store_is_merely_unwritten(&resolved),$@        TaskEvidence::Unknown => true,@|a_pointer_whose_parent_is_absent_too_stays_could_not_look
-//MUTANT transcript-zero-over-a-present-store|s@^    if resolved.try_exists().unwrap_or(true) {$@    if false {@|an_unreadable_store_is_never_zero
-//MUTANT torn-falls-back|s@^        TaskEvidence::TaskCalled \x7c TaskEvidence::Torn => false,$@        TaskEvidence::TaskCalled => false, TaskEvidence::Torn => store_is_merely_unwritten(\&resolved),@|a_half_written_task_call_is_not_zero
 fn absent_store_is_zero(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
-    transcript: &crate::transcript::TranscriptConfig,
+    transcript: &crate::config_model::TranscriptConfig,
     link: &Path,
 ) -> bool {
-    let Ok(target) = std::fs::read_link(link) else {
+    let Ok(target) = files.read_link(link) else {
         return false;
     };
-    // A relative target is relative to the LINK, as `read_dir(link)` follows it,
-    // never to this process's cwd. The transcript compares the target as parked.
+    // A relative target is relative to the LINK, as listing the link follows
+    // it, never to this process's cwd. The transcript compares the target as
+    // parked.
     let resolved = link.parent().unwrap_or(Path::new("")).join(&target);
-    // `try_exists`, not `exists`: a target whose existence cannot be checked is
+    // Absent only on `NotFound`: a target whose existence cannot be checked is
     // not known to be absent.
-    if resolved.try_exists().unwrap_or(true) {
+    let maybe_present = || {
+        files
+            .meta(&resolved)
+            .map_or_else(|why| why.kind() != std::io::ErrorKind::NotFound, |_| true)
+    };
+    if maybe_present() {
         return false;
     }
-    match transcript_evidence(dir, transcript, &target) {
+    match transcript_evidence(cache, files, dir, transcript, &target) {
         // RE-CHECKED AFTER THE READ: a task call racing this verb can create the
         // store before its line reaches the transcript, so a store present now
         // was written while we looked. Timing the suite cannot pin; the arm stays
         // `false`-safe either way.
-        TaskEvidence::NoTaskCall => !resolved.try_exists().unwrap_or(true),
+        TaskEvidence::NoTaskCall => !maybe_present(),
         TaskEvidence::TaskCalled | TaskEvidence::Torn => false,
-        TaskEvidence::Unknown => store_is_merely_unwritten(&resolved),
+        TaskEvidence::Unknown => store_is_merely_unwritten(files, &resolved),
     }
 }
 
@@ -3012,14 +3529,20 @@ fn absent_store_is_zero(
 /// CLOUD-1376 records, where the store held `pending` and the answer given was
 /// "safe".
 #[must_use]
-pub fn diagnose_session(dir: &Path) -> SessionReport {
+pub fn diagnose_session(cache: &crate::run_cache::ParseCache, dir: &Path) -> SessionReport {
     // RESOLVED ONCE, AND BEFORE THE TASK STORE, because it is the answer to a
     // different question and must survive the store's could-not-look. A session
     // whose start chain never ran typically has no readable store EITHER, so
     // computing this only on the readable path would hide it in exactly the
     // container it exists to report.
-    let resolved = resolve::resolve(dir, &crate::Overrides::default()).ok();
-    let unminted = unminted_facts(dir, resolved.as_ref());
+    let resolved = resolve::resolve(cache, dir, &crate::Overrides::default()).ok();
+    let unminted = unminted_facts(
+        &cache.env(),
+        cache.stores(),
+        cache.files(),
+        dir,
+        resolved.as_ref(),
+    );
     let unreadable = SessionReport {
         version: config::VERSION,
         open: None,
@@ -3057,9 +3580,10 @@ pub fn diagnose_session(dir: &Path) -> SessionReport {
     // the substituted template's parent existing says the declaration describes
     // THIS machine. Anything weaker stays could-not-look, so a template that does
     // not describe the host never reads as the false clean CLOUD-1376 refuses.
-    let entries = match std::fs::read_dir(&link) {
-        Ok(entries) => entries,
-        Err(_) if absent_store_is_zero(dir, transcript, &link) => {
+    let files = cache.files();
+    let names = match files.list(&link) {
+        Ok(names) => names,
+        Err(_) if absent_store_is_zero(cache, files, dir, transcript, &link) => {
             return SessionReport {
                 version: config::VERSION,
                 open: Some(0),
@@ -3073,23 +3597,26 @@ pub fn diagnose_session(dir: &Path) -> SessionReport {
     };
     let mut total = 0usize;
     let mut ids = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for name in names {
+        let path = link.join(name);
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let Ok(bytes) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = files.source_text(&path) else {
             // ONE unreadable member poisons the whole reading. A partial count
             // is a number that looks measured and is not, and this verb's only
             // failure mode that matters is under-reporting.
             return unreadable;
         };
-        let Ok(task) = serde_json::from_str::<serde_json::Value>(&bytes) else {
+        let Ok(task) = batten_facts::json::from_str::<batten_facts::json::Value>(&bytes) else {
             return unreadable;
         };
         total += 1;
-        if task.get("status").and_then(serde_json::Value::as_str) != Some("completed")
-            && let Some(id) = task.get("id").and_then(serde_json::Value::as_str)
+        if task
+            .get("status")
+            .and_then(batten_facts::json::Value::as_str)
+            != Some("completed")
+            && let Some(id) = task.get("id").and_then(batten_facts::json::Value::as_str)
         {
             ids.push(id.to_owned());
         }
@@ -3114,16 +3641,61 @@ pub fn diagnose_session(dir: &Path) -> SessionReport {
     }
 }
 
-//MUTANT unprovisioned-verify-green|s@^        .filter(\x7ctool\x7c !installed.contains(tool))$@        .filter(\x7ctool\x7c installed.contains(tool))@|a_declared_tool_the_probe_does_not_report_is_unprovisioned
-//MUTANT toolchain-probe-blind|s@^    let Some(installed) = installed_tools(probe) else {$@    let Some(installed) = installed_tools(probe).or_else(\x7c\x7c Some(declared.clone())) else {@|a_probe_that_answered_nothing_is_unprovisioned_rather_than_a_pass
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
 
+    /// The session's task store is listed and read through the run's
+    /// filesystem: a store only an in-memory tree holds is counted, open ids
+    /// sorted, and the disk (which holds no such store) is could-not-look.
+    ///
+    /// Fails by: the listing or a task read opening the disk.
+    #[test]
+    fn the_task_store_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = std::sync::Arc::new(crate::fsio::memory::Memory::new());
+        let root = std::path::Path::new("/batten-memory-session");
+        let store = root.join(".claude/.tasks");
+        files.create_dir_all(&store).expect("an in-memory store");
+        files
+            .replace(
+                &root.join("batten.toml"),
+                b"version = 1\n\n[transcript]\npath = \".claude/.transcript.jsonl\"\nharness = \"claude-code\"\ntasks = \"/nonexistent/{session}\"\n",
+            )
+            .expect("an in-memory config");
+        files
+            .replace(
+                &store.join("2.json"),
+                br#"{"id": "2", "status": "pending"}"#,
+            )
+            .expect("an open task");
+        files
+            .replace(
+                &store.join("1.json"),
+                br#"{"id": "1", "status": "completed"}"#,
+            )
+            .expect("a finished task");
+        files
+            .replace(&store.join("note.txt"), b"not a task")
+            .expect("a stray file");
+        let cache = crate::run_cache::ParseCache::off().with_files(files.clone());
+        let report = super::diagnose_session(&cache, root);
+        assert_eq!(report.open, Some(1), "{report:?}");
+        assert_eq!(report.total, Some(2), "{report:?}");
+        assert_eq!(report.ids, ["2"]);
+        let on_disk = crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::disk::Disk));
+        assert_eq!(
+            super::diagnose_session(&on_disk, root).open,
+            None,
+            "the disk holds no such store"
+        );
+    }
+
+    #[cfg(test)]
     /// A rustlib directory with the residue the case names present.
     fn rustlib(name: &str, traces: &[&str]) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-rustup-{name}"));
+        let dir = crate::scratch::scratch(&format!("rustup-{name}"));
         drop(std::fs::remove_dir_all(&dir));
         std::fs::create_dir_all(&dir).expect("the fixture rustlib");
         for trace in traces {
@@ -3162,7 +3734,7 @@ mod tests {
         // every properly installed target stale.
         let dir = rustlib("installed-with-residue", &["dir", "manifest", "components"]);
         assert_eq!(
-            rustup_target(&dir, TRIPLE, true),
+            rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, true),
             RustupTarget::Installed,
             "residue with rustup's agreement is an installed target"
         );
@@ -3171,8 +3743,11 @@ mod tests {
     #[test]
     fn no_residue_and_no_rustup_is_missing_rather_than_stale() {
         let dir = rustlib("missing", &[]);
-        assert_eq!(rustup_target(&dir, TRIPLE, false), RustupTarget::Missing);
-        assert!(!rustup_target(&dir, TRIPLE, false).needs_purge());
+        assert_eq!(
+            rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false),
+            RustupTarget::Missing
+        );
+        assert!(!rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false).needs_purge());
     }
 
     #[test]
@@ -3183,11 +3758,11 @@ mod tests {
         for trace in ["dir", "manifest", "components"] {
             let dir = rustlib(&format!("stale-{trace}"), &[trace]);
             assert_eq!(
-                rustup_target(&dir, TRIPLE, false),
+                rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false),
                 RustupTarget::Stale,
                 "a {trace} trace alone is residue"
             );
-            assert!(rustup_target(&dir, TRIPLE, false).needs_purge());
+            assert!(rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false).needs_purge());
         }
     }
 
@@ -3198,7 +3773,10 @@ mod tests {
         // for a target that merely prefixes an installed one — and the verb would
         // then purge a target nothing is wrong with.
         let dir = rustlib("prefix", &["components-other"]);
-        assert_eq!(rustup_target(&dir, TRIPLE, false), RustupTarget::Missing);
+        assert_eq!(
+            rustup_target(&batten_fsio::disk::Disk, &dir, TRIPLE, false),
+            RustupTarget::Missing
+        );
     }
 
     #[test]
@@ -3214,9 +3792,15 @@ mod tests {
     /// dispatch would run. A name that is neither still has to be found.
     #[test]
     fn a_handler_naming_the_mediator_resolves_without_path() {
+        let cache = crate::run_cache::ParseCache::off();
         let dir = std::env::temp_dir();
-        assert!(handler_program_resolves(&dir, crate::surface::BINARY));
+        assert!(handler_program_resolves(
+            &cache,
+            &dir,
+            crate::surface::BINARY
+        ));
         assert!(!handler_program_resolves(
+            &cache,
             &dir,
             "batten-no-such-program-anywhere"
         ));
@@ -3231,6 +3815,7 @@ mod tests {
     /// any test could see.
     #[test]
     fn a_command_program_resolves_by_image_path_or_pin_and_each_arm_decides() {
+        let cache = crate::run_cache::ParseCache::off();
         let dir = std::env::temp_dir();
 
         // THE IMAGE ARM IS NOT DECIDED HERE, and saying so is the point. Under
@@ -3240,23 +3825,23 @@ mod tests {
         // decided where `PATH` is controllable, in
         // `tests/it/own_image_spawn.rs`'s doctor case.
         assert!(
-            command_program_resolves(&dir, crate::surface::BINARY),
+            command_program_resolves(&cache, &dir, crate::surface::BINARY),
             "a row naming this engine resolves, by one arm or another"
         );
 
         // THE `PATH` ARM, over a program every host running this suite has.
         // Dropping `on_path` fails here; `sh` is neither the image nor pinned.
         assert!(
-            command_program_resolves(&dir, "sh"),
+            command_program_resolves(&cache, &dir, "sh"),
             "a program PATH resolves is reachable: {:?}",
-            std::env::var_os("PATH")
+            batten_ambient::host::var("PATH").map(std::ffi::OsString::from)
         );
 
         // NEITHER, so the check still names something. A probe that answered
         // `true` unconditionally — the shape each surviving mutant produced —
         // fails here, which is what makes the two arms above mean anything.
         assert!(
-            !command_program_resolves(&dir, "batten-no-such-program-anywhere"),
+            !command_program_resolves(&cache, &dir, "batten-no-such-program-anywhere"),
             "a program nothing provides is what the check exists to name"
         );
     }
@@ -3272,7 +3857,7 @@ mod tests {
         let registered: std::collections::BTreeSet<String> = crate::hook::HookSource::Git
             .vocabulary()
             .into_iter()
-            .filter(|(_, d)| matches!(d, crate::hook::HookDisposition::Registered { .. }))
+            .filter(|(_, d)| matches!(d, crate::config_model::HookDisposition::Registered { .. }))
             .map(|(name, _)| name)
             .collect();
         let authority: std::collections::BTreeSet<String> =
@@ -3338,7 +3923,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join("batten-doctor-tests").join(name);
+        let dir = crate::scratch::scratch(&format!("doctor-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -3358,7 +3943,7 @@ mod tests {
     /// Fails by: reverting `reaches_engine` to a literal argv.
     #[test]
     fn wiring_naming_an_undeclared_path_does_not_reach_the_engine() {
-        let harness = hook::Harness::ClaudeCode;
+        let harness = crate::config_model::Harness::ClaudeCode;
         let live = hook::wiring_command(harness);
         assert!(
             reaches_engine(&live, harness),
@@ -3392,7 +3977,7 @@ mod tests {
     /// read as reaching the engine (or indexed past its end).
     #[test]
     fn only_a_batten_assignment_or_a_short_argv_falls_short_of_the_engine() {
-        let harness = hook::Harness::ClaudeCode;
+        let harness = crate::config_model::Harness::ClaudeCode;
         let live = hook::wiring_command(harness);
         assert!(reaches_engine(&format!("env LANG=C {live}"), harness));
         assert!(!reaches_engine(&format!("BATTEN_X=1 {live}"), harness));
@@ -3405,7 +3990,7 @@ mod tests {
     #[test]
     fn a_missing_config_is_named_rather_than_lumped_in() {
         let dir = scratch("missing-config");
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         let config = report.checks.iter().find(|c| c.name == CONFIG).unwrap();
         assert!(!config.ok);
         assert_eq!(config.reason, Some("config-missing"));
@@ -3417,7 +4002,7 @@ mod tests {
         // both would send the reader to the wrong place.
         let dir = scratch("invalid-config");
         fs::write(dir.join("batten.toml"), "this is not toml\n").unwrap();
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         let config = report.checks.iter().find(|c| c.name == CONFIG).unwrap();
         assert_eq!(config.reason, Some("config-invalid"));
     }
@@ -3427,7 +4012,7 @@ mod tests {
         // The load-bearing guarantee: a harness reads `2` as deny, and "your
         // checkout is misconfigured" must never say that.
         let dir = scratch("never-a-verdict");
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         assert!(!report.ok);
         assert_ne!(report.code(), ExitCode::Violation);
         assert_eq!(report.code(), ExitCode::Usage);
@@ -3438,7 +4023,7 @@ mod tests {
         // A diagnostic that stops at the first problem reports one symptom when
         // the operator wants the list.
         let dir = scratch("all-checks");
-        let report = diagnose(&dir);
+        let report = diagnose(&crate::run_cache::ParseCache::off(), &dir);
         // Asserted on the named checks rather than a count, so adding a
         // diagnostic does not turn this into a bookkeeping edit — what matters
         // is that a later check still runs after an earlier one failed.
@@ -3448,7 +4033,8 @@ mod tests {
             .filter(|check| !check.ok)
             .map(|check| check.name)
             .collect();
-        assert_eq!(failed, vec![CONFIG, GIT_REPO]);
+        // `hook-wiring` too: an unwired scratch dir is unwired (CLOUD-2676).
+        assert_eq!(failed, vec![CONFIG, GIT_REPO, HOOK_WIRING]);
     }
 
     #[test]
@@ -3456,7 +4042,7 @@ mod tests {
         // Rule 4 and §6 together: a message would embed an absolute path, which
         // differs per machine and leaks disk layout into a log.
         let dir = scratch("no-paths");
-        for check in diagnose(&dir).checks {
+        for check in diagnose(&crate::run_cache::ParseCache::off(), &dir).checks {
             let Some(reason) = check.reason else { continue };
             assert!(!reason.contains('/'), "{reason} looks like a path");
         }
@@ -3470,25 +4056,25 @@ mod tests {
     // each case states its whole world rather than depending on the checkout.
 
     /// Claude Code's eight events, each carrying the derived command once.
-    fn complete_wiring() -> serde_json::Value {
-        let command = hook::wiring_command(hook::Harness::ClaudeCode);
-        let mut events = serde_json::Map::new();
+    fn complete_wiring() -> batten_facts::json::Value {
+        let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
+        let mut events = batten_facts::json::Map::new();
         for spelling in claude_spellings() {
             events.insert(
                 spelling,
-                serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
+                batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
             );
         }
-        serde_json::json!({ "hooks": events })
+        batten_facts::json::json!({ "hooks": events })
     }
 
     /// The events the derivation registers for Claude Code, in its order.
     fn claude_spellings() -> Vec<String> {
-        let wiring = hook::Harness::ClaudeCode
+        let wiring = crate::config_model::Harness::ClaudeCode
             .wiring()
             .expect("claude-code declares a wiring surface");
         wiring
-            .registrations(hook::Harness::ClaudeCode)
+            .registrations(crate::config_model::Harness::ClaudeCode)
             .into_iter()
             .map(|(_, spelling)| spelling.to_owned())
             .collect()
@@ -3503,7 +4089,7 @@ mod tests {
     /// why `hook.rs` carries it, but a copy over here would be a second place it
     /// lives. And a fixture that hardcoded the path would keep passing if
     /// `Harness::wiring` moved, testing a file the binary no longer reads.
-    fn surface_of(harness: hook::Harness) -> &'static str {
+    fn surface_of(harness: crate::config_model::Harness) -> &'static str {
         match harness
             .wiring()
             .expect("the harness declares a surface")
@@ -3514,13 +4100,15 @@ mod tests {
     }
 
     /// Write `wiring` where Claude Code's surface lives, and diagnose that row.
-    fn claude_row(name: &str, wiring: &serde_json::Value) -> HarnessWiring {
+    fn claude_row(name: &str, wiring: &batten_facts::json::Value) -> HarnessWiring {
+        let cache = crate::run_cache::ParseCache::in_memory();
         let dir = write_surface(
+            &cache,
             name,
-            hook::Harness::ClaudeCode,
-            &serde_json::to_string_pretty(wiring).unwrap(),
+            crate::config_model::Harness::ClaudeCode,
+            &batten_facts::json::to_string_pretty(wiring).unwrap(),
         );
-        diagnose_hooks(&dir)
+        diagnose_hooks(&cache, &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -3528,13 +4116,18 @@ mod tests {
     }
 
     /// A scratch directory carrying `body` at `harness`'s declared surface.
-    fn write_surface(name: &str, harness: hook::Harness, body: &str) -> std::path::PathBuf {
-        let dir = scratch(name);
+    fn write_surface(
+        cache: &crate::run_cache::ParseCache,
+        name: &str,
+        harness: crate::config_model::Harness,
+        body: &str,
+    ) -> std::path::PathBuf {
+        let dir = cache.scratch(name);
         let path = dir.join(surface_of(harness));
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+            cache.files().create_dir_all_at(parent).unwrap();
         }
-        fs::write(path, body).unwrap();
+        cache.files().write_at(path, body).unwrap();
         dir
     }
 
@@ -3559,7 +4152,7 @@ mod tests {
         // absent-matcher default is every tool, which is what lets
         // `batten.toml`'s `mediated_call` rows be the only narrowing.
         let mut wiring = complete_wiring();
-        wiring["hooks"]["PreToolUse"][0]["matcher"] = serde_json::json!("Bash");
+        wiring["hooks"]["PreToolUse"][0]["matcher"] = batten_facts::json::json!("Bash");
         let row = claude_row("hooks-matcher", &wiring);
         assert!(!row.ok);
         assert_eq!(reasons(&row), vec![MATCHER_NARROWS]);
@@ -3569,8 +4162,8 @@ mod tests {
     #[test]
     fn a_second_command_on_one_event_is_a_second_authority() {
         let mut wiring = complete_wiring();
-        let command = hook::wiring_command(hook::Harness::ClaudeCode);
-        wiring["hooks"]["Stop"] = serde_json::json!([
+        let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
+        wiring["hooks"]["Stop"] = batten_facts::json::json!([
             { "hooks": [{ "type": "command", "command": command }] },
             { "hooks": [{ "type": "command", "command": command }] },
         ]);
@@ -3601,7 +4194,7 @@ mod tests {
         // pass. So the selector asks only whether a command mentions batten.
         let mut wiring = complete_wiring();
         wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"] =
-            serde_json::json!(".claude/hooks/batten-hook-typo.sh");
+            batten_facts::json::json!(".claude/hooks/batten-hook-typo.sh");
         let row = claude_row("hooks-drift", &wiring);
         assert!(!row.ok);
         assert_eq!(reasons(&row), vec![COMMAND_DRIFT]);
@@ -3610,9 +4203,9 @@ mod tests {
     #[test]
     fn an_entry_under_an_event_the_derivation_never_emits_can_never_fire() {
         let mut wiring = complete_wiring();
-        let command = hook::wiring_command(hook::Harness::ClaudeCode);
+        let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
         wiring["hooks"]["SomethingThisHostDoesNotEmit"] =
-            serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
+            batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
         let row = claude_row("hooks-underived", &wiring);
         assert!(!row.ok);
         assert_eq!(reasons(&row), vec![EVENT_UNDERIVED]);
@@ -3620,6 +4213,252 @@ mod tests {
             row.registrations,
             claude_spellings().len() + 1,
             "the underived entry is a registration too"
+        );
+    }
+
+    /// One batten registration under each of `spellings`.
+    fn wiring_on(spellings: &[&str]) -> batten_facts::json::Value {
+        let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
+        let mut events = batten_facts::json::Map::new();
+        for spelling in spellings {
+            events.insert(
+                (*spelling).to_owned(),
+                batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
+            );
+        }
+        batten_facts::json::json!({ "hooks": events })
+    }
+
+    #[test]
+    fn a_wiring_on_every_derived_event_is_green_on_each_host() {
+        let cache = crate::run_cache::ParseCache::in_memory();
+        // CLOUD-2695: each non-Claude host's documented events, typed literally
+        // from its docs so a truncated table cannot follow its own test, in the
+        // entry shape the host reads (CLOUD-2694). Findings only, never `ok`, so
+        // a merged `$HOME` surface on the machine cannot move the answer.
+        let hosts = documented_events();
+        for (harness, spellings) in hosts {
+            let command = hook::wiring_command(harness);
+            let entry = match harness.entry_shape() {
+                hook::EntryShape::Flat { write, .. } => {
+                    batten_facts::json::json!([{ "type": "command", (write): command }])
+                }
+                hook::EntryShape::Nested => {
+                    batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }])
+                }
+            };
+            let mut events = batten_facts::json::Map::new();
+            for spelling in spellings {
+                events.insert((*spelling).to_owned(), entry.clone());
+            }
+            let body = batten_facts::json::json!({ "version": 1, "hooks": events });
+            let dir = write_surface(
+                &cache,
+                &format!("hooks-every-derived-{}", harness.as_str()),
+                harness,
+                &batten_facts::json::to_string_pretty(&body).unwrap(),
+            );
+            let row = diagnose_hooks(&cache, &dir)
+                .harnesses
+                .into_iter()
+                .find(|row| row.harness == harness.as_str())
+                .expect("the host is diagnosed");
+            let wrong: Vec<&WiringFinding> = row
+                .findings
+                .iter()
+                .filter(|finding| {
+                    finding.reason == EVENT_UNDERIVED || finding.reason == EVENT_UNREGISTERED
+                })
+                .filter(|finding| !finding.file.starts_with("~/"))
+                .collect();
+            assert!(wrong.is_empty(), "{}: {wrong:?}", harness.as_str());
+            assert_eq!(row.registrations, spellings.len(), "{}", harness.as_str());
+        }
+    }
+
+    /// Each non-Claude host's documented events, typed literally from its docs so
+    /// a truncated table cannot follow its own test (CLOUD-2695, CLOUD-2700).
+    fn documented_events() -> [(crate::config_model::Harness, &'static [&'static str]); 4] {
+        [
+            (
+                crate::config_model::Harness::CodexCli,
+                &[
+                    "PreToolUse",
+                    "PostToolUse",
+                    "Stop",
+                    "SessionStart",
+                    "SessionEnd",
+                    "SubagentStart",
+                    "SubagentStop",
+                    "PermissionRequest",
+                    "PreCompact",
+                    "PostCompact",
+                    "UserPromptSubmit",
+                    // CLOUD-2700.
+                    "PreModelRequest",
+                    "PostModelRequest",
+                    "Interrupt",
+                ],
+            ),
+            (
+                crate::config_model::Harness::CopilotCli,
+                &[
+                    "PreToolUse",
+                    "PostToolUse",
+                    "PostToolUseFailure",
+                    "Stop",
+                    "SessionStart",
+                    "SessionEnd",
+                    "SubagentStop",
+                    "PreCompact",
+                    "Notification",
+                    "PermissionRequest",
+                    "ErrorOccurred",
+                    "subagentStart",
+                    "userPromptTransformed",
+                ],
+            ),
+            (
+                crate::config_model::Harness::GeminiCli,
+                &[
+                    "BeforeTool",
+                    "AfterTool",
+                    "AfterAgent",
+                    "SessionStart",
+                    "BeforeAgent",
+                    "SessionEnd",
+                    "Notification",
+                    "PreCompress",
+                    "BeforeModel",
+                    "AfterModel",
+                    "BeforeToolSelection",
+                ],
+            ),
+            (
+                crate::config_model::Harness::Cursor,
+                &[
+                    "preToolUse",
+                    "beforeShellExecution",
+                    "beforeMCPExecution",
+                    "beforeReadFile",
+                    "afterFileEdit",
+                    "postToolUse",
+                    "afterShellExecution",
+                    "afterMCPExecution",
+                    "postToolUseFailure",
+                    "stop",
+                    "sessionStart",
+                    "sessionEnd",
+                    "subagentStart",
+                    "subagentStop",
+                    "preCompact",
+                    "afterAgentResponse",
+                    "afterAgentThought",
+                    "workspaceOpen",
+                    "beforeTabFileRead",
+                    "afterTabFileEdit",
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_reason_id_has_a_fix() {
+        // CLOUD-2676: every finding names its repair, by group.
+        let claude = crate::config_model::Harness::ClaudeCode;
+        let regenerate = "batten generate hooks --harness claude-code";
+        let table = [
+            (FILE_MISSING, "batten wiring register --all"),
+            (EVENT_UNREGISTERED, "batten wiring register --all"),
+            (EVENT_UNDERIVED, regenerate),
+            (EVENT_REGISTERED_N_TIMES, regenerate),
+            (MATCHER_NARROWS, regenerate),
+            (COMMAND_DRIFT, regenerate),
+            (SIBLING_REGISTERED, regenerate),
+            (FILE_UNREADABLE, regenerate),
+            (MERGED_REGISTRATION, "batten wiring reclaim"),
+            (MERGED_SIBLING, "batten wiring reclaim"),
+        ];
+        for (reason, fix) in table {
+            assert_eq!(fix_for(reason, claude), fix, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_wiring_on_every_claude_event_is_green() {
+        // CLOUD-2581. The 33 names Claude Code 2.1.319's binary lists, typed
+        // here rather than read from `admits()`, so a truncated table cannot be
+        // followed by its own test.
+        let every = [
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "PostToolBatch",
+            "Notification",
+            "UserPromptSubmit",
+            "UserPromptExpansion",
+            "SessionStart",
+            "SessionEnd",
+            "Stop",
+            "StopFailure",
+            "SubagentStart",
+            "SubagentStop",
+            "PreCompact",
+            "PostCompact",
+            "PreModelSwitch",
+            "PostModelSwitch",
+            "PermissionRequest",
+            "PermissionDenied",
+            "Setup",
+            "TeammateIdle",
+            "TaskCreated",
+            "TaskCompleted",
+            "Elicitation",
+            "ElicitationResult",
+            "ConfigChange",
+            "WorktreeCreate",
+            "WorktreeRemove",
+            "InstructionsLoaded",
+            "CwdChanged",
+            "FileChanged",
+            "DirectoryAdded",
+            "MessageDisplay",
+        ];
+        let row = claude_row("hooks-every-event", &wiring_on(&every));
+        assert!(row.ok, "{:?}", row.findings);
+        assert!(reasons(&row).is_empty());
+        assert_eq!(row.registrations, 33);
+    }
+
+    #[test]
+    fn an_eight_event_wiring_owes_the_rest_of_the_surface() {
+        // Owner ruling 2026-11-09, over CLOUD-2581's admitted-vs-required split:
+        // Batten is registered on every event the host emits, so the eight it
+        // once registered by default leave 25 owed. A literal list, so the
+        // fixture does not grow with `registrations()` the way
+        // `complete_wiring` does.
+        let eight = [
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+            "SessionStart",
+            "TaskCompleted",
+            "ConfigChange",
+            "PostToolBatch",
+            "UserPromptSubmit",
+        ];
+        let row = claude_row("hooks-eight-events", &wiring_on(&eight));
+        assert!(!row.ok);
+        let owed: Vec<&WiringFinding> = row
+            .findings
+            .iter()
+            .filter(|finding| finding.reason == EVENT_UNREGISTERED)
+            .collect();
+        assert_eq!(owed.len(), 25, "{:?}", row.findings);
+        assert!(
+            owed.iter()
+                .all(|finding| finding.fix == "batten wiring register --all"),
+            "{owed:?}"
         );
     }
 
@@ -3631,8 +4470,8 @@ mod tests {
         // refuses them, which is a fact about this repository (non-negotiable
         // rule 1).
         let mut wiring = complete_wiring();
-        wiring["hooks"]["Stop"] = serde_json::json!([
-            { "hooks": [{ "type": "command", "command": hook::wiring_command(hook::Harness::ClaudeCode) }] },
+        wiring["hooks"]["Stop"] = batten_facts::json::json!([
+            { "hooks": [{ "type": "command", "command": hook::wiring_command(crate::config_model::Harness::ClaudeCode) }] },
             { "hooks": [{ "type": "command", "command": "/home/someone/mise-tasks/stop-guard.sh" }] },
         ]);
         let row = claude_row("hooks-sibling", &wiring);
@@ -3642,7 +4481,7 @@ mod tests {
             row.findings
         );
         assert_eq!(row.siblings, 1);
-        let rendered = serde_json::to_string(&row).unwrap();
+        let rendered = batten_facts::json::to_string(&row).unwrap();
         assert!(
             !rendered.contains("stop-guard") && !rendered.contains("/home/someone"),
             "a sibling is a count, never a name: {rendered}"
@@ -3651,11 +4490,12 @@ mod tests {
 
     #[test]
     fn an_absent_wiring_file_is_a_finding_never_a_pass() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // "Nothing to compare" read as "nothing wrong" is the shape this gate
         // keeps re-meeting. A harness that declares a surface and has no file on
         // it is unwired.
-        let dir = scratch("hooks-absent");
-        let report = diagnose_hooks(&dir);
+        let dir = cache.scratch("hooks-absent");
+        let report = diagnose_hooks(&cache, &dir);
         assert!(!report.ok);
         for harness in &report.harnesses {
             assert_eq!(reasons(harness), vec![FILE_MISSING], "{}", harness.harness);
@@ -3664,13 +4504,15 @@ mod tests {
 
     #[test]
     fn an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // Two different remedies — write one, or fix one.
         let dir = write_surface(
+            &cache,
             "hooks-unparseable",
-            hook::Harness::ClaudeCode,
+            crate::config_model::Harness::ClaudeCode,
             "not json at all\n",
         );
-        let row = diagnose_hooks(&dir)
+        let row = diagnose_hooks(&cache, &dir)
             .harnesses
             .into_iter()
             .find(|harness| harness.harness == "claude-code")
@@ -3680,13 +4522,14 @@ mod tests {
 
     #[test]
     fn every_harness_the_core_knows_is_diagnosed_or_declares_no_surface() {
+        let cache = crate::run_cache::ParseCache::in_memory();
         // Ranged over `Harness::ALL`, so a seventh adapter is diagnosed the day
         // it lands rather than silently omitted — the question a hand-kept table
         // answers "no" to. `exit-code` is the one exemption and it is structural:
         // it declares no wiring surface at all.
-        let report = diagnose_hooks(&scratch("hooks-census"));
+        let report = diagnose_hooks(&cache, &cache.scratch("hooks-census"));
         let diagnosed: Vec<&str> = report.harnesses.iter().map(|row| row.harness).collect();
-        for harness in hook::Harness::ALL {
+        for harness in crate::config_model::Harness::ALL {
             let expected = harness.wiring().is_some();
             assert_eq!(
                 diagnosed.contains(&harness.as_str()),
@@ -3702,7 +4545,10 @@ mod tests {
         // The case that pins §5, and the sub-verb inherits the parent's promise:
         // a harness reads `2` as a deny, and "your wiring is wrong" must never
         // say that.
-        let report = diagnose_hooks(&scratch("hooks-never-a-verdict"));
+        let report = diagnose_hooks(
+            &crate::run_cache::ParseCache::off(),
+            &scratch("hooks-never-a-verdict"),
+        );
         assert!(!report.ok);
         assert_ne!(report.code(), ExitCode::Violation);
         assert_eq!(report.code(), ExitCode::Usage);
@@ -3721,42 +4567,96 @@ mod tests {
     /// counter itself unexecuted, and the increment could move back above the
     /// shape check without turning anything red.
     ///
+    /// A merged surface is read through the run's filesystem: a wiring file
+    /// only an in-memory home holds is read there, and absent from the disk,
+    /// which holds no such home.
+    ///
+    /// Fails by: the surface read or its presence check opening the disk.
+    #[test]
+    fn a_merged_surface_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::memory::Memory::default();
+        let harness = crate::config_model::Harness::ClaudeCode;
+        let home = Path::new("/batten-memory-home");
+        let project = Path::new("/batten-memory-project");
+        let surface = home.join(harness.merge_surfaces()[0]);
+        files
+            .create_dir_all(surface.parent().expect("a surface parent"))
+            .expect("an in-memory home");
+        files
+            .replace(&surface, br#"{"hooks": {}}"#)
+            .expect("a wiring surface");
+        let no_env = |_: &str| None;
+        let tally = merged_under_in(
+            &files,
+            home,
+            project,
+            harness,
+            "batten hook",
+            false,
+            &no_env,
+        );
+        assert_eq!(
+            (tally.read, tally.unreadable, tally.absent),
+            (1, 0, harness.merge_surfaces().len() - 1),
+            "{tally:?}"
+        );
+        let on_disk = merged_under_in(
+            &crate::fsio::disk::Disk,
+            home,
+            project,
+            harness,
+            "batten hook",
+            false,
+            &no_env,
+        );
+        assert_eq!(
+            (on_disk.unreadable, on_disk.absent),
+            (0, harness.merge_surfaces().len()),
+            "the disk holds no such home: {on_disk:?}"
+        );
+    }
+
     /// Fails by: moving the increment back above the `committed_events` call.
     #[test]
     fn a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty() {
+        let memory = crate::fsio::memory::Memory::new();
         let file = hook::WiringFile::Key {
             path: "wherever",
             key: "hooks",
         };
         // An array where the map belongs: parses, and is not a wiring file.
-        let wrong_shape = serde_json::json!({ "hooks": [] });
+        let wrong_shape = batten_facts::json::json!({ "hooks": [] });
         assert!(
             committed_events(&wrong_shape, file).is_none(),
             "a `hooks` that is not an object is unreadable, not empty"
         );
         // And a genuinely empty map IS readable, so the two answers differ.
-        let empty = serde_json::json!({ "hooks": {} });
+        let empty = batten_facts::json::json!({ "hooks": {} });
         assert!(
             committed_events(&empty, file).is_some_and(|events| events.is_empty()),
             "an empty hook map is a valid surface declaring nothing"
         );
 
         // And the counter itself, over a home directory this suite owns.
-        let home = scratch("merged-counter-home");
-        let project = scratch("merged-counter-project");
+        let home = memory.scratch("merged-counter-home");
+        let project = memory.scratch("merged-counter-project");
         // Derived from the harness table rather than typed here: a host's own
         // file layout is the adapter's fact, and spelling one in this crate is
         // what `no_artifact_name_reaches_the_core` refuses (rule 1).
-        let surface = home.join(hook::Harness::ClaudeCode.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
+        let surface = home.join(crate::config_model::Harness::ClaudeCode.merge_surfaces()[0]);
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
 
-        let declared = hook::Harness::ClaudeCode.merge_surfaces().len();
+        let declared = crate::config_model::Harness::ClaudeCode
+            .merge_surfaces()
+            .len();
 
-        fs::write(&surface, wrong_shape.to_string()).unwrap();
+        memory.write_at(&surface, wrong_shape.to_string()).unwrap();
         let tally = merged_under(
+            &memory,
             &home,
             &project,
-            hook::Harness::ClaudeCode,
+            crate::config_model::Harness::ClaudeCode,
             "batten hook",
             false,
         );
@@ -3777,11 +4677,12 @@ mod tests {
             "every declared surface accounted for exactly once: {tally:?}"
         );
 
-        fs::write(&surface, empty.to_string()).unwrap();
+        memory.write_at(&surface, empty.to_string()).unwrap();
         let tally = merged_under(
+            &memory,
             &home,
             &project,
-            hook::Harness::ClaudeCode,
+            crate::config_model::Harness::ClaudeCode,
             "batten hook",
             false,
         );
@@ -3806,25 +4707,31 @@ mod tests {
     /// `continue`.
     #[test]
     fn every_merged_surface_lands_in_exactly_one_disposition() {
-        let harness = hook::Harness::ClaudeCode;
+        let memory = crate::fsio::memory::Memory::new();
+        let harness = crate::config_model::Harness::ClaudeCode;
         let declared = harness.merge_surfaces().len();
         assert!(declared > 1, "this host declares more than one surface");
 
         // All absent: the ordinary developer's box.
-        let home = scratch("merged-partition-absent");
-        let project = scratch("merged-partition-absent-project");
-        let tally = merged_under(&home, &project, harness, "batten hook", false);
+        let home = memory.scratch("merged-partition-absent");
+        let project = memory.scratch("merged-partition-absent-project");
+        let tally = merged_under(&memory, &home, &project, harness, "batten hook", false);
         assert_eq!(tally.absent, declared);
         assert_eq!(tally.read, 0);
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Deduplicated: a checkout sitting AT the home directory resolves the
         // user-level surface and the project-level one to one file.
-        let shared = scratch("merged-partition-dedup");
+        let shared = memory.scratch("merged-partition-dedup");
         let surface = shared.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(&surface, serde_json::json!({ "hooks": {} }).to_string()).unwrap();
-        let tally = merged_under(&shared, &shared, harness, "batten hook", false);
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
+        memory
+            .write_at(
+                &surface,
+                batten_facts::json::json!({ "hooks": {} }).to_string(),
+            )
+            .unwrap();
+        let tally = merged_under(&memory, &shared, &shared, harness, "batten hook", false);
         assert_eq!(
             tally.deduplicated, 1,
             "the same file is not a second surface"
@@ -3832,26 +4739,28 @@ mod tests {
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Unreadable: present, and not JSON at all.
-        let home = scratch("merged-partition-unreadable");
-        let project = scratch("merged-partition-unreadable-project");
+        let home = memory.scratch("merged-partition-unreadable");
+        let project = memory.scratch("merged-partition-unreadable-project");
         let surface = home.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(&surface, "{ not json").unwrap();
-        let tally = merged_under(&home, &project, harness, "batten hook", false);
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
+        memory.write_at(&surface, "{ not json").unwrap();
+        let tally = merged_under(&memory, &home, &project, harness, "batten hook", false);
         assert_eq!(tally.unreadable, 1);
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Unreadable: present, and not a file at all — the read itself fails,
         // even as root, over a path that exists. Not absent.
-        let home = scratch("merged-partition-directory");
-        let project = scratch("merged-partition-directory-project");
-        fs::create_dir_all(home.join(harness.merge_surfaces()[0])).unwrap();
-        let tally = merged_under(&home, &project, harness, "batten hook", false);
+        let home = memory.scratch("merged-partition-directory");
+        let project = memory.scratch("merged-partition-directory-project");
+        memory
+            .create_dir_all_at(home.join(harness.merge_surfaces()[0]))
+            .unwrap();
+        let tally = merged_under(&memory, &home, &project, harness, "batten hook", false);
         assert_eq!((tally.unreadable, tally.absent), (1, declared - 1));
         assert!(tally.partitions(declared), "{tally:?}");
 
         // Unresolvable: no home at all, every surface in its own counter.
-        let tally = merged_from(None, &project, harness, "batten hook", false);
+        let tally = merged_from(&memory, None, &project, harness, "batten hook", false);
         assert_eq!(tally.unresolvable, declared);
         assert!(tally.partitions(declared), "{tally:?}");
     }
@@ -3873,7 +4782,15 @@ mod tests {
                 Some(asked.get() > 1 && after)
             };
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let ran = install_target(&rustlib, "x-unknown-none", &has, &added, &mut out, &mut err);
+            let ran = install_target(
+                &crate::run_cache::ParseCache::off(),
+                &rustlib,
+                "x-unknown-none",
+                &has,
+                &added,
+                &mut out,
+                &mut err,
+            );
             assert_eq!(ran.unwrap(), code);
             let text = format!(
                 "{}{}",
@@ -3894,15 +4811,16 @@ mod tests {
     /// Fails by: incrementing `commands` alone and leaving `siblings` at zero.
     #[test]
     fn a_merged_sibling_is_counted_apart_from_battens_own() {
-        let harness = hook::Harness::ClaudeCode;
-        let home = scratch("merged-sibling-home");
-        let project = scratch("merged-sibling-project");
+        let memory = crate::fsio::memory::Memory::new();
+        let harness = crate::config_model::Harness::ClaudeCode;
+        let home = memory.scratch("merged-sibling-home");
+        let project = memory.scratch("merged-sibling-project");
         let surface = home.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
         let command = hook::wiring_command(harness);
-        fs::write(
+        memory.write_at(
             &surface,
-            serde_json::json!({
+            batten_facts::json::json!({
                 "hooks": {
                     "Stop": [
                         { "hooks": [{ "type": "command", "command": command }] },
@@ -3917,7 +4835,7 @@ mod tests {
         )
         .unwrap();
 
-        let tally = merged_under(&home, &project, harness, &command, false);
+        let tally = merged_under(&memory, &home, &project, harness, &command, false);
         assert_eq!(tally.commands, 3, "every command is on the surface");
         assert_eq!(tally.siblings, 1, "exactly one of them is not batten's");
         assert_eq!(
@@ -3946,20 +4864,22 @@ mod tests {
     /// Fails by: dropping either `if exclusive` guard, or hard-coding it true.
     #[test]
     fn a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive() {
-        let harness = hook::Harness::ClaudeCode;
+        let cache = crate::run_cache::ParseCache::in_memory();
+        let harness = crate::config_model::Harness::ClaudeCode;
         let mut wiring = complete_wiring();
-        wiring["hooks"]["Stop"] = serde_json::json!([
+        wiring["hooks"]["Stop"] = batten_facts::json::json!([
             { "hooks": [{ "type": "command", "command": hook::wiring_command(harness) }] },
             { "hooks": [{ "type": "command", "command": "/home/someone/mise-tasks/stop-guard.sh" }] },
         ]);
         let dir = write_surface(
+            &cache,
             "hooks-exclusive",
             harness,
-            &serde_json::to_string_pretty(&wiring).unwrap(),
+            &batten_facts::json::to_string_pretty(&wiring).unwrap(),
         );
 
-        let permissive =
-            diagnose_harness(&dir, harness, false).expect("claude-code declares a wiring surface");
+        let permissive = diagnose_harness(cache.files(), &dir, harness, false)
+            .expect("claude-code declares a wiring surface");
         assert!(
             permissive.ok,
             "undeclared: a sibling stays a count, not a failure — {:?}",
@@ -3967,16 +4887,11 @@ mod tests {
         );
         assert_eq!(permissive.siblings, 1);
 
-        let declared =
-            diagnose_harness(&dir, harness, true).expect("claude-code declares a wiring surface");
+        let declared = diagnose_harness(cache.files(), &dir, harness, true)
+            .expect("claude-code declares a wiring surface");
         assert!(!declared.ok, "declared: a sibling is a finding");
-        // CONTAINMENT, NOT EQUALITY, and the reason is worth stating rather than
-        // working around: `diagnose_harness` reads the MACHINE's `$HOME` for the
-        // merged surfaces, so on a box whose launcher provisions hooks this list
-        // also carries `MERGED_SIBLING` — which is the engine working, not noise.
-        // Asserting equality here would make the case pass or fail on whose
-        // container it ran in. The merged half has its own case, driven through
-        // `merged_under`'s injected home, which is the seam that IS deterministic.
+        // Only the committed half here: the merged one has its own case, through
+        // `merged_under`'s injected home.
         let committed: Vec<&str> = declared
             .findings
             .iter()
@@ -3993,7 +4908,7 @@ mod tests {
         // and the refusal is the consumer's, and they are separately readable.
         assert_eq!(declared.siblings, permissive.siblings);
         // Rule 4 survives the new finding — still no command, still no path.
-        let rendered = serde_json::to_string(&declared).unwrap();
+        let rendered = batten_facts::json::to_string(&declared).unwrap();
         assert!(
             !rendered.contains("stop-guard") && !rendered.contains("/home/someone"),
             "the finding names the event, never the command: {rendered}"
@@ -4009,25 +4924,27 @@ mod tests {
     /// Fails by: dropping the `if exclusive` guard in `merged_under`.
     #[test]
     fn a_merged_sibling_refuses_only_under_the_declaration_too() {
-        let harness = hook::Harness::ClaudeCode;
-        let home = scratch("merged-exclusive-home");
-        let project = scratch("merged-exclusive-project");
+        let memory = crate::fsio::memory::Memory::new();
+        let harness = crate::config_model::Harness::ClaudeCode;
+        let home = memory.scratch("merged-exclusive-home");
+        let project = memory.scratch("merged-exclusive-project");
         let surface = home.join(harness.merge_surfaces()[0]);
-        fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(
-            &surface,
-            serde_json::json!({
-                "hooks": {
-                    "Stop": [{ "hooks": [{ "type": "command",
-                                           "command": "~/.claude/stop-hook-git-check.sh" }] }]
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
+        memory.create_dir_all_at(surface.parent().unwrap()).unwrap();
+        memory
+            .write_at(
+                &surface,
+                batten_facts::json::json!({
+                    "hooks": {
+                        "Stop": [{ "hooks": [{ "type": "command",
+                                               "command": "~/.claude/stop-hook-git-check.sh" }] }]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
         let command = hook::wiring_command(harness);
 
-        let permissive = merged_under(&home, &project, harness, &command, false);
+        let permissive = merged_under(&memory, &home, &project, harness, &command, false);
         assert_eq!(permissive.siblings, 1);
         assert!(
             permissive.findings.is_empty(),
@@ -4035,7 +4952,7 @@ mod tests {
             permissive.findings
         );
 
-        let declared = merged_under(&home, &project, harness, &command, true);
+        let declared = merged_under(&memory, &home, &project, harness, &command, true);
         assert_eq!(declared.siblings, 1);
         assert_eq!(
             declared
@@ -4063,7 +4980,7 @@ mod tests {
     /// Fails by: restoring `entry.contains(&command)` in `diagnose_harness`.
     #[test]
     fn a_command_that_reaches_the_engine_and_more_is_not_a_clean_registration() {
-        let harness = hook::Harness::ClaudeCode;
+        let harness = crate::config_model::Harness::ClaudeCode;
         let command = hook::wiring_command(harness);
 
         for spelling in [
@@ -4121,11 +5038,17 @@ mod tests {
         // The sibling of `a_reason_id_never_carries_a_path`, over the type that
         // makes CLOUD-525's `$HOME` surface reportable without leaking one.
         let mut wiring = complete_wiring();
-        wiring["hooks"]["PreToolUse"][0]["matcher"] = serde_json::json!("Bash");
+        wiring["hooks"]["PreToolUse"][0]["matcher"] = batten_facts::json::json!("Bash");
         wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"] =
-            serde_json::json!("/home/someone/.claude/hooks/batten-hook.sh");
+            batten_facts::json::json!("/home/someone/.claude/hooks/batten-hook.sh");
         let mut rows = vec![claude_row("hooks-no-paths", &wiring)];
-        rows.extend(diagnose_hooks(&scratch("hooks-no-paths-absent")).harnesses);
+        rows.extend(
+            diagnose_hooks(
+                &crate::run_cache::ParseCache::off(),
+                &scratch("hooks-no-paths-absent"),
+            )
+            .harnesses,
+        );
         for row in rows {
             for finding in &row.findings {
                 assert!(
@@ -4182,20 +5105,33 @@ mod tests {
         // The list stays EXPLICIT rather than becoming a count, which is what
         // keeps this case load-bearing: a sub-verb leaking in is a diff on this
         // line, and has to be argued for here.
-        let names: Vec<&str> = diagnose(&scratch("bare-unchanged"))
-            .checks
-            .iter()
-            .map(|check| check.name)
-            .collect();
+        let names: Vec<&str> = diagnose(
+            &crate::run_cache::ParseCache::off(),
+            &scratch("bare-unchanged"),
+        )
+        .checks
+        .iter()
+        .map(|check| check.name)
+        .collect();
         assert_eq!(
             names,
             vec![
                 CONFIG,
+                // C1 (#1276), argued for: an enabled preset's or a
+                // `[[codemod]]` row's pending codemod is the bare report's
+                // suggestion, the operator's ruling.
+                CODEMODS,
                 GIT_REPO,
                 COMMAND_PROGRAMS,
                 PIN_RECORD,
                 HOOK_HANDLERS,
-                PLAN_SURFACE
+                PLAN_SURFACE,
+                HOOK_WIRING,
+                // Task #49 step 7, argued for: `hook-wiring`'s kind — files
+                // batten renders, reported when they drift from what renders
+                // them. A checkout with no declaring document owes none, so a
+                // fixture without frontmatter stays healthy at session start.
+                RULE_LOADERS
             ]
         );
     }
@@ -4214,6 +5150,7 @@ mod tests {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod probe_tests {
     use super::*;
+    #[cfg(test)]
     use std::time::{Duration, SystemTime};
 
     /// A git repository holding `config` as its committed authority.
@@ -4221,7 +5158,7 @@ mod probe_tests {
         let dir = crate::scratch::scratch(name);
         crate::gitwrite::init_on_main(&dir).expect("a repository");
         if let Some(text) = config {
-            std::fs::write(dir.join(config::CONFIG_FILE), text).expect("the config");
+            std::fs::write(dir.join(crate::config_model::CONFIG_FILE), text).expect("the config");
         }
         dir
     }
@@ -4251,6 +5188,28 @@ mod probe_tests {
         );
     }
 
+    /// Fails by: an unfenced proxy failed with no live credential, which is
+    /// every cloud container since CLOUD-2688 retired the PAT (#1276's preflight
+    /// failure); or passed WITH one, where the fence is owed; or the credential
+    /// asked before the cheap readings decide.
+    #[test]
+    fn an_unfenced_proxy_is_the_route_unless_a_live_credential_would_go_direct() {
+        use crate::provision::Credential;
+        assert_eq!(
+            egress_of(false, false, || Credential::Unusable),
+            Egress::Routed
+        );
+        assert_eq!(
+            egress_of(false, false, || Credential::Live),
+            Egress::Unfenced
+        );
+        let unasked = || -> Credential { panic!("asked the credential") };
+        assert_eq!(egress_of(true, false, unasked), Egress::Unproxied);
+        assert_eq!(egress_of(false, true, unasked), Egress::Partial);
+        assert_eq!(Egress::Routed.code(), ExitCode::Success);
+        assert_eq!(Egress::Unfenced.code(), ExitCode::Usage);
+    }
+
     #[test]
     fn each_state_renders_its_own_pointer_line_on_both_surfaces() {
         let mediators = [
@@ -4275,6 +5234,7 @@ mod probe_tests {
             (Egress::Unproxied, "egress ok"),
             (Egress::Partial, "egress failed egress-partial"),
             (Egress::Unfenced, "egress failed egress-unfenced"),
+            (Egress::Routed, "egress ok"),
         ];
         for (state, line) in egresses {
             assert_eq!(state.line(), line);
@@ -4301,16 +5261,29 @@ mod probe_tests {
 
     #[test]
     fn rustup_answers_through_the_placed_adapter_by_whole_line() {
-        let (ok, installed) = rustup(&["target", "list", "--installed"]).expect("rustup runs");
+        let (ok, installed) = rustup(
+            &crate::run_cache::ParseCache::off(),
+            &["target", "list", "--installed"],
+        )
+        .expect("rustup runs");
         assert!(ok, "{installed}");
         let triple = installed
             .lines()
             .map(str::trim)
             .find(|line| line.contains('-') && !line.contains(' '))
             .expect("an installed target");
-        assert_eq!(rustup_has(triple), Some(true));
-        assert_eq!(rustup_has("no-such-target-triple"), Some(false));
-        let rustlib = rustlib_dir().expect("the sysroot");
+        assert_eq!(
+            rustup_has(&crate::run_cache::ParseCache::off(), triple),
+            Some(true)
+        );
+        assert_eq!(
+            rustup_has(
+                &crate::run_cache::ParseCache::off(),
+                "no-such-target-triple"
+            ),
+            Some(false)
+        );
+        let rustlib = rustlib_dir(&crate::run_cache::ParseCache::off()).expect("the sysroot");
         assert!(rustlib.ends_with("lib/rustlib"), "{}", rustlib.display());
         assert!(rustlib.is_dir(), "{}", rustlib.display());
     }
@@ -4326,29 +5299,63 @@ mod probe_tests {
             format!("rustc\nrust-std-{target}\ncargo\n"),
         )
         .expect("components");
-        purge(&rustlib, target);
+        purge(&crate::run_cache::ParseCache::off(), &rustlib, target);
         assert!(!rustlib.join(target).exists());
         assert!(!rustlib.join(format!("manifest-rust-std-{target}")).exists());
         assert_eq!(
-            std::fs::read_to_string(rustlib.join("components")).expect("components"),
+            crate::fsio::stream::source_text(rustlib.join("components")).expect("components"),
             "rustc\ncargo\n"
         );
     }
 
     fn gaps(root: &Path) -> String {
         let mut out = Vec::new();
-        run_gaps(root, &mut out).expect("the gaps render");
+        run_gaps(&crate::run_cache::ParseCache::off(), root, &mut out).expect("the gaps render");
         String::from_utf8(out).expect("utf-8")
+    }
+
+    /// A missing config routes to `batten init`, and only a missing one.
+    #[test]
+    fn a_missing_config_routes_to_init() {
+        use crate::refusal::Arm;
+        let missing = Check::failed(CONFIG, "config-missing")
+            .finding()
+            .expect("a failing check");
+        let pointer = missing.render_finding(Arm::Pointer);
+        assert!(pointer.ends_with("; run batten init"), "{pointer}");
+        let full = missing.render_finding(Arm::Full);
+        assert!(
+            full.contains("Do: run batten init to write the missing batten.toml"),
+            "{full}"
+        );
+        let invalid = Check::failed(CONFIG, "config-invalid")
+            .finding()
+            .expect("a failing check")
+            .render_finding(Arm::Pointer);
+        assert!(!invalid.contains("batten init"), "{invalid}");
     }
 
     #[test]
     fn only_a_counted_refusal_is_recorded_as_a_gap() {
         let root = repository("doctor-record-gap", None);
-        let refusal = workspace_refusal(&finding_subjects("config", "config-missing", &[]));
-        record_gap(&root, &refusal.clone().counted(false));
+        let refusal = workspace_refusal(
+            &finding_subjects("config", "config-missing", &[]),
+            crate::refusal::Fix::None,
+        );
+        record_gap(
+            &crate::run_cache::ParseCache::off(),
+            &root,
+            &refusal.clone().counted(false),
+        );
         assert_eq!(gaps(&root), "");
-        record_gap(&root, &refusal.counted(true));
-        let today = crate::waiver::today().expect("a clock").text();
+        record_gap(
+            &crate::run_cache::ParseCache::off(),
+            &root,
+            &refusal.counted(true),
+        );
+        let today = crate::waiver::today(&batten_ambient::clock::Clock::default())
+            .expect("a clock")
+            .text();
         let rendered = gaps(&root);
         assert!(
             rendered.ends_with(&format!(" 1 last {today}\n")),
@@ -4360,7 +5367,8 @@ mod probe_tests {
     #[test]
     fn gaps_count_each_pair_and_keep_its_latest_day() {
         let root = repository("doctor-run-gaps", None);
-        let git_dir = git::git_dir(&root).expect("a git dir");
+        let git_dir =
+            git::git_dir(&batten_ambient::host::HostEnv::default(), &root).expect("a git dir");
         let store = crate::record::journal_store(&git_dir, GAP_FAMILY);
         let shard = crate::journal::shard_id(&root);
         for (rule, subject, date) in [
@@ -4368,8 +5376,14 @@ mod probe_tests {
             ("q", "", "2026-09-01"),
             ("r", "s", "2026-10-02"),
         ] {
-            let line = serde_json::json!({"rule": rule, "subject": subject, "date": date});
-            crate::journal::append_line(&store, &shard, &line.to_string()).expect("appended");
+            let line = batten_facts::json::json!({"rule": rule, "subject": subject, "date": date});
+            crate::journal::append_line(
+                &crate::run_cache::ParseCache::off(),
+                &store,
+                &shard,
+                &line.to_string(),
+            )
+            .expect("appended");
         }
         assert_eq!(
             gaps(&root),
@@ -4385,8 +5399,9 @@ mod probe_tests {
 
     #[test]
     fn a_tree_that_builds_no_mediator_is_not_asked() {
+        let cache = crate::run_cache::ParseCache::off();
         let dir = crate::scratch::scratch("doctor-mediator-na");
-        assert_eq!(diagnose_mediator(&dir), Mediator::NotApplicable);
+        assert_eq!(diagnose_mediator(&cache, &dir), Mediator::NotApplicable);
     }
 
     /// A RELEASE PIN HAS NO BUILD TO COMPARE AGAINST (CLOUD-3120). A tree that
@@ -4397,12 +5412,14 @@ mod probe_tests {
     /// `target/`, whose repair is a cold release build on every session start.
     #[test]
     fn a_release_pinned_tree_is_not_asked_for_its_build() {
+        let cache = crate::run_cache::ParseCache::off();
         let tree = |name: &str, config: Option<&str>| {
             let dir = crate::scratch::scratch(name);
             std::fs::create_dir_all(dir.join("crates/batten")).expect("a crate");
             std::fs::write(dir.join("crates/batten/Cargo.toml"), "# marker\n").expect("a manifest");
             if let Some(config) = config {
-                std::fs::write(dir.join(crate::config::CONFIG_FILE), config).expect("a config");
+                std::fs::write(dir.join(crate::config_model::CONFIG_FILE), config)
+                    .expect("a config");
             }
             dir
         };
@@ -4410,15 +5427,21 @@ mod probe_tests {
             "doctor-mediator-release-pin",
             Some("version = 1\nengine = { release = \"v0.0.220\" }\n"),
         );
-        assert_eq!(diagnose_mediator(&released), Mediator::NotApplicable);
+        assert_eq!(
+            diagnose_mediator(&cache, &released),
+            Mediator::NotApplicable
+        );
         let unpinned = tree("doctor-mediator-no-pin", Some("version = 1\n"));
-        assert_ne!(diagnose_mediator(&unpinned), Mediator::NotApplicable);
+        assert_ne!(
+            diagnose_mediator(&cache, &unpinned),
+            Mediator::NotApplicable
+        );
         let sourced = tree(
             "doctor-mediator-source-pin",
             Some("version = 1\nengine = { source = \"ab\" }\n"),
         );
         assert_ne!(
-            diagnose_mediator(&sourced),
+            diagnose_mediator(&cache, &sourced),
             Mediator::NotApplicable,
             "a source pin's build is the engine"
         );
@@ -4443,7 +5466,7 @@ mod probe_tests {
             stamped(&built, 100);
             stamped(&dir.join("Cargo.toml"), manifest);
             stamped(&dir.join("crates/batten/src/lib.rs"), source);
-            build_is_behind_source(&dir, &built)
+            build_is_behind_source(&batten_fsio::disk::Disk, &dir, &built)
         };
         assert!(!behind("doctor-behind-none", 50, 50));
         assert!(behind("doctor-behind-manifest", 200, 50));
@@ -4453,6 +5476,7 @@ mod probe_tests {
         let unbuilt = crate::scratch::scratch("doctor-behind-unbuilt");
         stamped(&unbuilt.join("Cargo.toml"), 200);
         assert!(!build_is_behind_source(
+            &batten_fsio::disk::Disk,
             &unbuilt,
             &unbuilt.join("target/release/batten")
         ));
@@ -4474,25 +5498,29 @@ mod probe_tests {
             stamped(&root.join(at), seconds);
         }
         assert_eq!(
-            newest_source_under(&root),
+            newest_source_under(&batten_fsio::disk::Disk, &root),
             Some(SystemTime::UNIX_EPOCH + Duration::from_mins(16_670))
         );
     }
 
     #[test]
     fn a_path_bearing_program_is_checked_where_it_points() {
+        let cache = crate::run_cache::ParseCache::off();
         let dir = crate::scratch::scratch("doctor-on-path");
         let program = dir.join("tool");
         std::fs::write(&program, "").expect("a file");
-        assert!(on_path(&program.to_string_lossy()));
-        assert!(!on_path(&dir.join("absent").to_string_lossy()));
-        assert!(!on_path("batten-no-such-program-anywhere"));
+        assert!(on_path(&cache, &program.to_string_lossy()));
+        assert!(!on_path(&cache, &dir.join("absent").to_string_lossy()));
+        assert!(!on_path(&cache, "batten-no-such-program-anywhere"));
     }
 
     #[test]
     fn a_config_this_build_resolves_passes_and_a_dropped_row_fails() {
         let clean = repository("doctor-config-clean", Some("version = 1\n"));
-        assert_eq!(diagnose_config(&clean).line(), "config ok");
+        assert_eq!(
+            diagnose_config(&crate::run_cache::ParseCache::off(), &clean).line(),
+            "config ok"
+        );
         let dropped = repository(
             "doctor-config-dropped",
             Some(
@@ -4500,13 +5528,47 @@ mod probe_tests {
             ),
         );
         assert_eq!(
-            diagnose_config(&dropped).line(),
+            diagnose_config(&crate::run_cache::ParseCache::off(), &dropped).line(),
             "config failed config-rows-dropped"
         );
         let missing = repository("doctor-config-missing", None);
         assert_eq!(
-            diagnose_config(&missing).line(),
+            diagnose_config(&crate::run_cache::ParseCache::off(), &missing).line(),
             "config failed config-missing"
+        );
+    }
+
+    /// Fails by: the config's presence asked of the disk, so a checkout whose
+    /// run holds no config reads `config-invalid` from a file on disk the run
+    /// never loaded (AU31).
+    #[test]
+    fn a_config_absent_from_the_runs_filesystem_is_missing() {
+        let dir = repository("doctor-config-files", Some("version = 1\n"));
+        let cache = crate::run_cache::ParseCache::off()
+            .with_files(std::sync::Arc::new(crate::fsio::memory::Memory::new()));
+        assert_eq!(
+            diagnose_config(&cache, &dir).line(),
+            "config failed config-missing"
+        );
+    }
+
+    /// Fails by: the toolchain manifest read off the disk, so one only the
+    /// run's filesystem holds reads as unreadable (AU31).
+    #[test]
+    fn the_toolchain_manifest_is_read_through_the_runs_filesystem() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::memory::Memory::new();
+        let manifest = Path::new("/repo/tools.toml");
+        assert_eq!(
+            diagnose_toolchain(&files, manifest, ""),
+            Toolchain::Unreadable
+        );
+        files.create_dir_all(Path::new("/repo")).unwrap();
+        files.replace(manifest, b"[tools]\n").unwrap();
+        assert_eq!(
+            diagnose_toolchain(&files, manifest, ""),
+            Toolchain::Provisioned,
+            "a manifest declaring nothing, read from the run's filesystem"
         );
     }
 
@@ -4519,49 +5581,129 @@ mod probe_tests {
             ),
         );
         assert_eq!(
-            transcript_reason(&declared).map(|check| check.line()),
+            transcript_reason(&crate::run_cache::ParseCache::off(), &declared)
+                .map(|check| check.line()),
             Some("transcript ok".to_owned())
         );
         let undeclared = repository("doctor-transcript-undeclared", Some("version = 1\n"));
-        assert!(transcript_reason(&undeclared).is_none());
+        assert!(transcript_reason(&crate::run_cache::ParseCache::off(), &undeclared).is_none());
     }
 
     #[test]
     fn the_pin_record_answers_presence_and_the_programs_it_provides() {
         let root = repository("doctor-pin-record", None);
-        assert!(record_is_absent(&root));
-        assert!(!provided_by_pin(&root, "tool"));
-        assert_eq!(minted(crate::facts::Fact::Pinned, &root), Some(false));
+        assert!(record_is_absent(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root
+        ));
+        assert!(!provided_by_pin(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            "tool"
+        ));
+        assert_eq!(
+            minted(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Pinned,
+                &root
+            ),
+            Some(false)
+        );
         let manifest = root.join("tools.toml");
         std::fs::write(&manifest, "[tools]\n").expect("the manifest");
         let programs = std::collections::BTreeSet::from(["tool".to_owned()]);
-        assert!(crate::pinned::record(&root, &[manifest], &programs));
-        assert!(!record_is_absent(&root));
-        assert!(provided_by_pin(&root, "tool"));
-        assert!(!provided_by_pin(&root, "other"));
-        assert_eq!(minted(crate::facts::Fact::Pinned, &root), Some(true));
+        assert!(crate::pinned::record(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            &[manifest],
+            &programs
+        ));
+        assert!(!record_is_absent(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root
+        ));
+        assert!(provided_by_pin(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            "tool"
+        ));
+        assert!(!provided_by_pin(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            "other"
+        ));
+        assert_eq!(
+            minted(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Pinned,
+                &root
+            ),
+            Some(true)
+        );
     }
 
     #[test]
     fn the_task_record_is_minted_once_written() {
         let root = repository("doctor-task-record", None);
-        assert_eq!(minted(crate::facts::Fact::Tasks, &root), Some(false));
+        assert_eq!(
+            minted(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Tasks,
+                &root
+            ),
+            Some(false)
+        );
         let manifest = root.join("tasks.toml");
         std::fs::write(&manifest, "[tasks.a]\nrun = \"x\"\n").expect("the manifest");
         let tasks = std::collections::BTreeMap::from([("a".to_owned(), None)]);
-        assert!(crate::taskset::record(&root, &[manifest], &tasks));
-        assert_eq!(minted(crate::facts::Fact::Tasks, &root), Some(true));
-        assert!(has_session_start_reader(crate::facts::Fact::Pinned));
-        assert!(has_session_start_reader(crate::facts::Fact::Tasks));
-        assert!(!has_session_start_reader(crate::facts::Fact::Keys));
+        assert!(crate::taskset::record(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root,
+            &[manifest],
+            &tasks
+        ));
+        assert_eq!(
+            minted(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                crate::facts::Fact::Tasks,
+                &root
+            ),
+            Some(true)
+        );
+        assert!(has_session_start_reader(
+            &batten_fsio::disk::Disk,
+            crate::facts::Fact::Pinned
+        ));
+        assert!(has_session_start_reader(
+            &batten_fsio::disk::Disk,
+            crate::facts::Fact::Tasks
+        ));
+        assert!(!has_session_start_reader(
+            &batten_fsio::disk::Disk,
+            crate::facts::Fact::Keys
+        ));
     }
 
     #[test]
     fn an_unreachable_program_fails_its_check_and_names_the_absent_record() {
-        let missing = diagnose(&repository(
-            "doctor-diagnose-missing",
-            Some(&command_rule("definitely-not-a-real-program-xyz")),
-        ));
+        let missing = diagnose(
+            &crate::run_cache::ParseCache::off(),
+            &repository(
+                "doctor-diagnose-missing",
+                Some(&command_rule("definitely-not-a-real-program-xyz")),
+            ),
+        );
         assert_eq!(
             check(&missing, COMMAND_PROGRAMS).line(),
             "command-programs failed program-not-on-path definitely-not-a-real-program-xyz"
@@ -4570,10 +5712,10 @@ mod probe_tests {
             check(&missing, PIN_RECORD).line(),
             "pin-record failed pin-record-absent definitely-not-a-real-program-xyz"
         );
-        let present = diagnose(&repository(
-            "doctor-diagnose-present",
-            Some(&command_rule("sh -c true")),
-        ));
+        let present = diagnose(
+            &crate::run_cache::ParseCache::off(),
+            &repository("doctor-diagnose-present", Some(&command_rule("sh -c true"))),
+        );
         assert_eq!(
             check(&present, COMMAND_PROGRAMS).line(),
             "command-programs ok"
@@ -4585,15 +5727,21 @@ mod probe_tests {
     fn a_handler_whose_program_resolves_passes_and_one_that_does_not_fails() {
         let handler = |program: &str| {
             format!(
-                "version = 1\n\n[[hook.handler]]\nid = \"h\"\non = \"user-prompt-submit\"\nrun = [\"{program}\"]\nowner = \"A-1\"\nexpires = \"9999-12-31\"\n"
+                "version = 1\n\n[[hook.handler]]\nid = \"h\"\non = \"user-prompt-submit\"\nrun = [\"{program}\"]\nowner = \"A-1\"\n"
             )
         };
-        let resolves = diagnose(&repository("doctor-handler-resolves", Some(&handler("sh"))));
+        let resolves = diagnose(
+            &crate::run_cache::ParseCache::off(),
+            &repository("doctor-handler-resolves", Some(&handler("sh"))),
+        );
         assert_eq!(check(&resolves, HOOK_HANDLERS).line(), "hook-handlers ok");
-        let unresolved = diagnose(&repository(
-            "doctor-handler-unresolved",
-            Some(&handler("definitely-not-a-real-program-xyz")),
-        ));
+        let unresolved = diagnose(
+            &crate::run_cache::ParseCache::off(),
+            &repository(
+                "doctor-handler-unresolved",
+                Some(&handler("definitely-not-a-real-program-xyz")),
+            ),
+        );
         assert_eq!(
             check(&unresolved, HOOK_HANDLERS).line(),
             "hook-handlers failed handler-program-unresolvable"
@@ -4603,7 +5751,5 @@ mod probe_tests {
 
 // The compiled-binary suite over `doctor`: the mediator comparison reads the
 // `PATH` a subprocess is handed, and the merged-surface count the home it is.
-//MUTANT-SUITE crates/batten/tests/it/doctor.rs
 // The session-start chain over the binary: which facts a registered rule reads
 // and whether this session minted them.
-//MUTANT-SUITE crates/batten/tests/it/doctor_session.rs

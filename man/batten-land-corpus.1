@@ -1,0 +1,25 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-land-corpus 1  batten 
+.SH NAME
+batten\-land\-corpus \- Hold this lap\*(Aqs metrics to their ratchets, and check a lap worse than one against the real fixtures
+.SH SYNOPSIS
+\fBbatten land corpus\fR [\fB\-\-write\fR] [\fB\-\-cases\fR] [\fB\-\-against\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fIrunner\fR] 
+.SH DESCRIPTION
+Hold this lap\*(Aqs metrics to their ratchets, and check a lap worse than one against the real fixtures
+.SH OPTIONS
+.TP
+\fB\-\-write\fR
+Write this lap\*(Aqs metrics to bench/lap, tightening each ratchet, never loosening one
+.TP
+\fB\-\-cases\fR \fI<cases>\fR
+The consumer\*(Aqs conformance cases file, read only when the lap is triggered
+.TP
+\fB\-\-against\fR \fI<against>\fR
+The trunk reference whose ratchets this tree may not loosen or drop
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+[\fIrunner\fR]
+The consumer\*(Aqs fixture runner, after `\-\-`; it is handed the matched case ids

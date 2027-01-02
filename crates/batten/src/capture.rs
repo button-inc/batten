@@ -34,6 +34,7 @@
 //! about one run of one command; it is not source, and a repo that accumulated
 //! them would have to gitignore its own bookkeeping.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -77,6 +78,10 @@ pub enum Stream {
     /// names a handle returning exactly them. Appended, and sealed-only for
     /// [`Stream::Response`]'s reason — it is written whole.
     Advisory,
+    /// What was written to a child's standard input: the third of a run's
+    /// three byte streams, recorded beside the two it answered in
+    /// [`Interleaved`]. Appended, and sealed-only: batten writes it whole.
+    Stdin,
 }
 
 impl Stream {
@@ -87,6 +92,7 @@ impl Stream {
         Stream::Stderr,
         Stream::Response,
         Stream::Advisory,
+        Stream::Stdin,
     ];
 
     /// The stable token used in the store key and in the hashed preimage.
@@ -97,6 +103,7 @@ impl Stream {
             Stream::Stderr => "stderr",
             Stream::Response => "response",
             Stream::Advisory => "advisory",
+            Stream::Stdin => "stdin",
         }
     }
 }
@@ -131,7 +138,7 @@ impl LiveStream {
     pub const fn new(stream: Stream) -> Option<LiveStream> {
         match stream {
             Stream::Stdout | Stream::Stderr => Some(LiveStream(stream)),
-            Stream::Response | Stream::Advisory => None,
+            Stream::Response | Stream::Advisory | Stream::Stdin => None,
         }
     }
 
@@ -413,20 +420,20 @@ pub struct Decoded {
 ///
 /// None today; the signature keeps the could-not-look channel for a host whose
 /// member cannot be serialized at all.
-pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static str> {
+pub fn decode_response(result: &batten_facts::json::Value) -> Result<Decoded, &'static str> {
     match result {
-        serde_json::Value::String(text) => Ok(Decoded {
+        batten_facts::json::Value::String(text) => Ok(Decoded {
             bytes: text.as_bytes().to_vec(),
             blocks: 1,
             fidelity: Fidelity::DecodedContent,
         }),
-        serde_json::Value::Array(items) => {
+        batten_facts::json::Value::Array(items) => {
             let mut bytes = Vec::new();
             let mut blocks = 0;
             for item in items {
                 // A block whose `text` is a string contributes it; anything else
                 // in the array is framing this decoder does not claim to read.
-                if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+                if let Some(text) = item.get("text").and_then(batten_facts::json::Value::as_str) {
                     bytes.extend_from_slice(text.as_bytes());
                     blocks += 1;
                 }
@@ -442,18 +449,9 @@ pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static s
                 fidelity: Fidelity::DecodedContent,
             })
         }
-        serde_json::Value::Object(map) => {
-            // A FIXED ORDER, declared here rather than taken from the map: two
-            // runs over one value must produce one digest (§6), and iteration
-            // order is not a promise a caller can rely on.
-            let mut bytes = Vec::new();
-            let mut blocks = 0;
-            for key in ["stdout", "stderr"] {
-                if let Some(text) = map.get(key).and_then(serde_json::Value::as_str) {
-                    bytes.extend_from_slice(text.as_bytes());
-                    blocks += 1;
-                }
-            }
+        batten_facts::json::Value::Object(map) => {
+            // `stdout` then `stderr`, in the fixed order `shell_streams` declares.
+            let (bytes, blocks) = crate::facts::shell_streams(map);
             // An empty object is zero bytes, for the empty array's reason. An
             // object with members but none we read is a shape, not an absence.
             if blocks == 0 && !map.is_empty() {
@@ -472,10 +470,8 @@ pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static s
 }
 
 /// A response in no text shape, stored as its canonical JSON (CLOUD-2223).
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT structured-result-dropped|s@^    serde_json::to_vec(result)$@    Err::<Vec<u8>, ()>(())@|a_structured_tool_result_is_stored
-fn structured(result: &serde_json::Value) -> Result<Decoded, &'static str> {
-    serde_json::to_vec(result)
+fn structured(result: &batten_facts::json::Value) -> Result<Decoded, &'static str> {
+    batten_facts::json::to_vec(result)
         .map(|bytes| Decoded {
             bytes,
             blocks: 1,
@@ -516,13 +512,20 @@ impl Capture {
 /// # Errors
 ///
 /// When the state root cannot be resolved.
-pub(crate) fn captures_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(state::repo_state_dir(repo_root)?.join("captures"))
+pub(crate) fn captures_dir(
+    cache: &crate::run_cache::ParseCache,
+    repo_root: &Path,
+) -> Result<PathBuf> {
+    Ok(state::repo_state_dir_in(
+        &cache.env(),
+        &crate::git::state_checkout(&cache.env(), repo_root),
+    )?
+    .join("captures"))
 }
 
 /// The capture store's mode: owner only (CLOUD-918).
 ///
-/// Following [`crate::secrets`]'s `KEY_DIR_MODE`, and a **change from previous
+/// Following [`crate::secrets`]'s owner-only key directory, and a **change from previous
 /// behaviour**: the store used to be created with a bare `create_dir_all` and
 /// inherited the umask. That was defensible while a capture held only the output
 /// of a command the operator themself ran; it is not once the same store can hold
@@ -532,12 +535,10 @@ pub(crate) fn captures_dir(repo_root: &Path) -> Result<PathBuf> {
 /// A store written by an earlier binary is **not** retroactively tightened —
 /// stated rather than left to be discovered, because the mode is set when a
 /// directory is created and nothing here walks an existing one to fix it.
-#[cfg(unix)]
-const STORE_DIR_MODE: u32 = 0o700;
-
-/// A stored capture's mode: owner read and write.
-const STORE_FILE_MODE: u32 = 0o600;
-
+/// The bits are the seam's: [`crate::fsio::files::Files::restrict`] keeps the
+/// owner's and clears group and other, proven against the disk by the seam's
+/// contract case.
+///
 /// Create the capture store, owner-only where the platform enforces it.
 ///
 /// `create_dir_all` then `set_permissions`, which is [`crate::secrets`]'s
@@ -547,27 +548,25 @@ const STORE_FILE_MODE: u32 = 0o600;
 /// already carries.
 ///
 /// **Only a store THIS call creates gets its mode set**, which is what makes
-/// [`STORE_DIR_MODE`]'s compatibility note true rather than aspirational. Every
+/// the compatibility note above true rather than aspirational. Every
 /// [`store`] goes through here, so chmod-ing unconditionally would silently
 /// tighten a directory an operator may have widened on purpose — and would
 /// contradict the promise that an existing store is not retroactively changed.
 /// Caught in review on the commit that introduced it.
-fn create_store_dir(dir: &Path) -> Result<()> {
-    let fresh = !dir.exists();
-    std::fs::create_dir_all(dir)
+fn create_store_dir(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<()> {
+    let fresh = !files.exists(dir);
+    files
+        .create_dir_all(dir)
         .with_context(|| format!("create the capture store {}", dir.display()))?;
-    #[cfg(unix)]
     if fresh {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(STORE_DIR_MODE))
+        files
+            .restrict(dir)
             .with_context(|| format!("restrict the capture store {}", dir.display()))?;
     }
-    // Read only under `unix`, where the mode exists to be set at all.
-    #[cfg(not(unix))]
-    let _ = fresh;
     Ok(())
 }
 
+// PROCESS-WIDE: a sequence unique within the process, so two runs in it never share a name
 /// Distinguishes one staging file from another within a process.
 ///
 /// See [`store`]: the pid alone collides when two threads of one `batten` write
@@ -712,29 +711,18 @@ impl Freshness {
 /// comparison costs a read of THIS file and never a read of a payload.
 #[derive(Debug)]
 pub struct Index {
+    /// The run's filesystem, holding the index.
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     /// Where the index lives.
     at: PathBuf,
 }
 
-/// The index file's name inside the state directory.
-const INDEX_FILE: &str = "locator-index";
-
 impl Index {
-    /// The index for `repo_root`.
-    ///
-    /// # Errors
-    ///
-    /// When the repository's state directory cannot be resolved.
-    pub fn open(repo_root: &Path) -> Result<Index> {
-        Ok(Index {
-            at: state::repo_state_dir(repo_root)?.join(INDEX_FILE),
-        })
-    }
-
-    /// The index at an explicit path, for a caller that already resolved one.
+    /// The index at an explicit path of `files`, for a caller that already
+    /// resolved one.
     #[must_use]
-    pub fn at(path: PathBuf) -> Index {
-        Index { at: path }
+    pub fn at(files: std::sync::Arc<dyn crate::fsio::files::Files>, path: PathBuf) -> Self {
+        Index { files, at: path }
     }
 
     /// Record `address` as current for `locator`, replacing any prior entry.
@@ -762,29 +750,26 @@ impl Index {
     /// truncation, and a crash mid-write leaves the old index rather than a
     /// partial one.
     ///
-    /// `fs4` for the reason [`Spool`] already gives: an OS advisory lock is
+    /// The std file lock, for the reason [`Spool`] already gives: an OS advisory lock is
     /// released by the kernel when its holder dies, so a process killed mid-record
     /// does not leave a lock nobody can release.
     pub fn record(&self, locator: &Locator, address: &identity::ContentAddress) -> Result<()> {
         if let Some(parent) = self.at.parent() {
-            std::fs::create_dir_all(parent)?;
+            self.files.create_dir_all(parent)?;
         }
         // THE LOCK IS ITS OWN FILE, never the index: locking the index itself
-        // would mean opening it for write, and the open is what truncates.
-        let lock_at = self.at.with_extension("lock");
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_at)
-            .with_context(|| "the locator index lock could not be opened".to_owned())?;
-        fs4::FileExt::lock(&lock)
+        // would mean opening it for write, and the open is what truncates. The
+        // wait is on the holder's release, never a blocking `flock`
+        // (CLOUD-2789), and a lock this thread already holds is refused.
+        let held = self
+            .files
+            .lock(&self.at.with_extension("lock"), &mut || {})
             .with_context(|| "the locator index lock could not be taken".to_owned())?;
 
         let recorded = self.record_locked(locator, address);
-        // Released explicitly so the unlock is ordered before the function
-        // returns, rather than at whatever point the handle happens to drop.
-        let _ = fs4::FileExt::unlock(&lock);
+        // Released explicitly so the release is ordered before the function
+        // returns: the CLOSE is the release, and the event a waiter wakes on.
+        drop(held);
         recorded
     }
 
@@ -806,13 +791,10 @@ impl Index {
         // this file readable and §6's stability claim true of it.
         kept.sort();
 
-        // STAGE BESIDE THE INDEX, so the rename is on one filesystem — a temp dir
-        // elsewhere would make this a copy, and a copy is the truncating write
-        // again under another name.
-        let staged = self.at.with_extension("staged");
-        crate::durable::replace(&staged, kept.join("\n") + "\n")
-            .with_context(|| "the locator index could not be staged".to_owned())?;
-        std::fs::rename(&staged, &self.at)
+        // STAGED BESIDE THE INDEX and renamed over it, which is what a replace
+        // is, so a reader sees the old file or the new one.
+        self.files
+            .replace(&self.at, (kept.join("\n") + "\n").as_bytes())
             .with_context(|| "the locator index could not be published".to_owned())
     }
 
@@ -860,8 +842,10 @@ impl Index {
     /// repository that has recorded nothing yet has an empty index, and calling
     /// that unreadable would make every first comparison `Unavailable`.
     fn lines(&self) -> Option<Vec<String>> {
-        match std::fs::read_to_string(&self.at) {
-            Ok(text) => Some(text.lines().map(str::to_owned).collect()),
+        match self.files.open(&self.at) {
+            Ok(file) => std::io::BufRead::lines(std::io::BufReader::new(file))
+                .collect::<std::io::Result<_>>()
+                .ok(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
         }
@@ -874,8 +858,14 @@ impl Index {
 ///
 /// When the repository's capture directory cannot be resolved or written, as
 /// [`store_in`].
-pub fn store(repo_root: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
-    store_in(&captures_dir(repo_root)?, stream, bytes)
+pub fn store(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    stream: Stream,
+    bytes: &[u8],
+) -> Result<Capture> {
+    store_in(files, &captures_dir(cache, repo_root)?, stream, bytes)
 }
 
 /// [`store`] at a chosen [`crate::durable::Persist`] tier (CLOUD-2315): the
@@ -886,12 +876,20 @@ pub fn store(repo_root: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> 
 ///
 /// As [`store`].
 pub fn store_as(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     stream: Stream,
     bytes: &[u8],
     persist: crate::durable::Persist,
 ) -> Result<Capture> {
-    store_in_as(&captures_dir(repo_root)?, stream, bytes, persist)
+    store_in_as(
+        files,
+        &captures_dir(cache, repo_root)?,
+        stream,
+        bytes,
+        persist,
+    )
 }
 
 /// [`store`] into a store directory named outright — [`Spool::open_in`]'s seam,
@@ -901,8 +899,13 @@ pub fn store_as(
 /// # Errors
 ///
 /// As [`store`].
-pub fn store_in(dir: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
-    store_in_as(dir, stream, bytes, crate::durable::Persist::Synced)
+pub fn store_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    stream: Stream,
+    bytes: &[u8],
+) -> Result<Capture> {
+    store_in_as(files, dir, stream, bytes, crate::durable::Persist::Synced)
 }
 
 /// [`store_in`] at a chosen [`crate::durable::Persist`] tier.
@@ -911,6 +914,7 @@ pub fn store_in(dir: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
 ///
 /// As [`store`].
 pub fn store_in_as(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     stream: Stream,
     bytes: &[u8],
@@ -918,7 +922,7 @@ pub fn store_in_as(
 ) -> Result<Capture> {
     let digest = identity::capture_fingerprint(stream.as_str(), bytes).to_hex();
     let dir = dir.to_path_buf();
-    create_store_dir(&dir)?;
+    create_store_dir(files, &dir)?;
 
     // The digest already carries the stream, so the filename does not need to —
     // but it is included so a human listing the directory can tell what they are
@@ -957,14 +961,39 @@ pub fn store_in_as(
     // the fix — the loop is bounded, because a directory that refuses every name
     // is a storage failure rather than a collision. Caught in review; the
     // predecessor used `File::create`, which truncated the stale file instead.
-    let (mut file, staging) = open_staging(&dir, &format!("{}-{digest}", stream.as_str()))?;
+    //
+    // AN IDENTICAL RECORD IS NOT REWRITTEN (CLOUD-2904): the truncation hazard
+    // above is a record whose bytes DIFFER from its digest's promise, and one
+    // read compares them. Equal bytes are synced in place at the caller's tier
+    // (an unwritten file has no dirty pages, so this costs nothing) — every run
+    // of a quiet command stores the same empty record, and the staging file,
+    // its write and its rename were a fixed cost of each.
+    if files
+        .meta(&path)
+        .is_ok_and(|meta| meta.len == bytes.len() as u64)
+        && files
+            .open(&path)
+            .is_ok_and(|existing| crate::fsio::stream::holds_of(existing, bytes))
+    {
+        files
+            .persist(&path, persist)
+            .with_context(|| format!("sync the capture {}", path.display()))?;
+        return Ok(Capture {
+            stream: stream.as_str(),
+            bytes: bytes.len() as u64,
+            digest,
+        });
+    }
+    let (mut file, staging) = open_staging(files, &dir, &format!("{}-{digest}", stream.as_str()))?;
     file.write_all(bytes)
+        .and_then(|()| file.flush())
         .with_context(|| format!("write the capture {}", staging.display()))?;
-    persist
-        .sync(&file)
-        .with_context(|| format!("sync the capture {}", staging.display()))?;
     drop(file);
-    std::fs::rename(&staging, &path)
+    files
+        .persist(&staging, persist)
+        .with_context(|| format!("sync the capture {}", staging.display()))?;
+    files
+        .rename(&staging, &path)
         .with_context(|| format!("publish the capture {}", path.display()))?;
 
     Ok(Capture {
@@ -977,44 +1006,39 @@ pub fn store_in_as(
 /// Create a fresh staging file in `dir` for a record labelled `label`, at the
 /// store's mode, retrying on a name collision (see [`store_in`] for why each of
 /// those choices is load-bearing). Shared by the buffered and streamed writers.
-fn open_staging(dir: &Path, label: &str) -> Result<(std::fs::File, PathBuf)> {
-    let mut file = None;
-    let mut staging = PathBuf::new();
-    let mut last: Option<std::io::Error> = None;
+///
+/// The name is claimed EMPTY by an exclusive create (a stale `.tmp` from a
+/// dead run is a collision, never truncated), kept to the owner before any
+/// byte is written, then opened for the bytes: so a record is never readable
+/// by group or others even in a store an earlier binary left wider.
+fn open_staging(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    label: &str,
+) -> Result<(Box<dyn Write + Send>, PathBuf)> {
     for _ in 0..STAGING_ATTEMPTS {
         let attempt = STAGING_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        staging = dir.join(format!("{label}.{}.{attempt}.tmp", std::process::id()));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(STORE_FILE_MODE);
+        let staging = dir.join(format!("{label}.{}.{attempt}.tmp", std::process::id()));
+        // The one refusal a different name can fix is the name being taken.
+        let claimed = files
+            .create_exclusive_as(&staging, b"", crate::durable::Persist::Atomic)
+            .with_context(|| format!("write the capture {}", staging.display()))?;
+        if !claimed {
+            continue;
         }
-        match options.open(&staging) {
-            Ok(opened) => {
-                file = Some(opened);
-                break;
-            }
-            // The one error a different name can fix.
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => last = Some(err),
-            Err(err) => {
-                return Err(anyhow::Error::from(err))
-                    .with_context(|| format!("write the capture {}", staging.display()));
-            }
-        }
+        files
+            .restrict(&staging)
+            .with_context(|| format!("restrict the capture {}", staging.display()))?;
+        let file = files
+            .create(&staging)
+            .with_context(|| format!("write the capture {}", staging.display()))?;
+        return Ok((file, staging));
     }
-    let Some(file) = file else {
-        let err = last.unwrap_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "every staging name was taken",
-            )
-        });
-        return Err(anyhow::Error::from(err))
-            .with_context(|| format!("write the capture {}", staging.display()));
-    };
-    Ok((file, staging))
+    Err(anyhow::Error::from(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "every staging name was taken",
+    )))
+    .with_context(|| format!("write a capture into {}", dir.display()))
 }
 
 /// Store the file at `source` as a capture of `stream`, streamed: hashed and
@@ -1024,24 +1048,34 @@ fn open_staging(dir: &Path, label: &str) -> Result<(std::fs::File, PathBuf)> {
 /// # Errors
 ///
 /// When the source cannot be read, or the record cannot be staged or published.
-pub fn store_file_in(dir: &Path, stream: Stream, source: &Path) -> Result<Capture> {
-    create_store_dir(dir)?;
-    let mut input = std::fs::File::open(source)
-        .with_context(|| format!("read the spilled bytes {}", source.display()))?;
-    let len = input
-        .metadata()
+pub fn store_file_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    stream: Stream,
+    source: &Path,
+) -> Result<Capture> {
+    create_store_dir(files, dir)?;
+    let len = files
+        .meta(source)
         .with_context(|| format!("stat {}", source.display()))?
-        .len();
-    let (mut file, staging) = open_staging(dir, &format!("{}-pending", stream.as_str()))?;
+        .len;
+    let mut input = files
+        .open(source)
+        .with_context(|| format!("read the spilled bytes {}", source.display()))?;
+    let (mut file, staging) = open_staging(files, dir, &format!("{}-pending", stream.as_str()))?;
     let digest =
         identity::capture_fingerprint_streamed(stream.as_str(), len, &mut input, &mut file)
             .with_context(|| format!("write the capture {}", staging.display()))?
             .to_hex();
-    file.sync_all()
-        .with_context(|| format!("sync the capture {}", staging.display()))?;
+    file.flush()
+        .with_context(|| format!("write the capture {}", staging.display()))?;
     drop(file);
+    files
+        .persist(&staging, crate::durable::Persist::Synced)
+        .with_context(|| format!("sync the capture {}", staging.display()))?;
     let path = dir.join(format!("{}-{digest}", stream.as_str()));
-    std::fs::rename(&staging, &path)
+    files
+        .rename(&staging, &path)
         .with_context(|| format!("publish the capture {}", path.display()))?;
     Ok(Capture {
         stream: stream.as_str(),
@@ -1055,13 +1089,19 @@ pub fn store_file_in(dir: &Path, stream: Stream, source: &Path) -> Result<Captur
 /// # Errors
 ///
 /// As [`store_file_in`].
-pub fn store_file(repo_root: &Path, stream: Stream, source: &Path) -> Result<Capture> {
-    store_file_in(&captures_dir(repo_root)?, stream, source)
+pub fn store_file(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    stream: Stream,
+    source: &Path,
+) -> Result<Capture> {
+    store_file_in(files, &captures_dir(cache, repo_root)?, stream, source)
 }
 
 /// The directory a still-running capture spools into.
-fn live_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(captures_dir(repo_root)?.join("live"))
+fn live_dir(cache: &crate::run_cache::ParseCache, repo_root: &Path) -> Result<PathBuf> {
+    Ok(captures_dir(cache, repo_root)?.join("live"))
 }
 
 /// The handle a **live** capture is addressed by: `<stream>@<key>`.
@@ -1108,14 +1148,14 @@ pub enum LiveRead {
 /// different bytes. A spool with a watermark is the smallest thing that makes
 /// "read what has arrived so far" a well-defined question.
 ///
-/// ## The lock, and why it is `fs4` rather than an in-process primitive
+/// ## The lock, and why it is the std file lock rather than an in-process primitive
 ///
 /// One writer, N readers — adopted as a **shape**, not as a library. The reason
 /// it is a file lock is the property this substrate has to survive: **an OS
 /// advisory lock is released by the kernel when its holder dies.** A supervisor
 /// `SIGKILL`ed mid-write (CLOUD-427) leaves an in-process lock nowhere and a
 /// `flock` released, with the watermark naming exactly how much of the spool is
-/// real. `fs4` is already here for [`crate::journal`], so this costs nothing new.
+/// real. std `File::try_lock` serves [`crate::journal`] too, so this costs nothing new.
 ///
 /// **Rewritten 2026-08-21 (CLOUD-747).** This section used to argue partly that
 /// the crate "links no async runtime and adding one for a lock primitive is a
@@ -1142,10 +1182,18 @@ pub enum LiveRead {
 /// for as long as it ran. Measured: a 20 s CI read of `""` under full-suite load.
 /// The lock stays a reader's: an exclusive holder (an operator, a test) still
 /// reads as [`LiveRead::Busy`], and a reader never waits on the child.
-#[derive(Debug)]
 pub struct Spool {
+    /// The run's filesystem, which every part of the spool is written through.
+    files: std::sync::Arc<dyn crate::fsio::files::Files>,
     /// The append-only data file.
-    data: std::fs::File,
+    /// `None` until the first commit: a command that writes nothing to a stream
+    /// leaves no spool, directory or watermark behind for it (CLOUD-2904).
+    data: Option<Box<dyn Write + Send>>,
+    /// The directory the spool lives in, created at the first commit.
+    dir: PathBuf,
+    /// Whether the first open truncates: a fresh spool does (a reused pid must
+    /// not inherit a dead run's bytes), a [`Spool::reopen`]ed one appends.
+    fresh: bool,
     /// Where the data file lives, for removal at seal.
     data_path: PathBuf,
     /// The readers' lock file, removed at seal; the writer never takes it.
@@ -1156,6 +1204,16 @@ pub struct Spool {
     written: u64,
 }
 
+impl std::fmt::Debug for Spool {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Spool")
+            .field("data_path", &self.data_path)
+            .field("written", &self.written)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Spool {
     /// Open (or reopen) the spool for `stream` under `key`.
     ///
@@ -1163,8 +1221,18 @@ impl Spool {
     ///
     /// Returns an error when the state root cannot be resolved or the spool
     /// cannot be created.
-    pub fn open(repo_root: &Path, stream: LiveStream, key: &str) -> Result<Self> {
-        Self::open_in(&live_dir(repo_root)?, stream, key)
+    pub fn open(
+        cache: &crate::run_cache::ParseCache,
+        repo_root: &Path,
+        stream: LiveStream,
+        key: &str,
+    ) -> Result<Self> {
+        Self::open_in(
+            cache.shared_files(),
+            &live_dir(cache, repo_root)?,
+            stream,
+            key,
+        )
     }
 
     /// [`Spool::open`] into a directory named outright.
@@ -1177,23 +1245,33 @@ impl Spool {
     /// # Errors
     ///
     /// Returns an error when the spool cannot be created.
-    pub fn open_in(dir: &Path, stream: LiveStream, key: &str) -> Result<Self> {
+    pub fn open_in(
+        files: std::sync::Arc<dyn crate::fsio::files::Files>,
+        dir: &Path,
+        stream: LiveStream,
+        key: &str,
+    ) -> Result<Self> {
+        // Lazy (CLOUD-2904), but only past the directory: making it here is
+        // what fails a run whose spool cannot exist before its child does any
+        // work (`a_teed_child_is_reaped_when_its_output_cannot_be_written`),
+        // and once it exists that is one `mkdir` answering EEXIST. The data
+        // file and watermark wait for the first commit, so a reader of a spool
+        // not yet written sees `LiveRead::Absent`.
         let dir = dir.to_path_buf();
-        std::fs::create_dir_all(&dir)
+        files
+            .create_dir_all(&dir)
             .with_context(|| format!("create the live capture directory {}", dir.display()))?;
         let handle = live_handle(stream, key);
         let data_path = dir.join(&handle);
-        // Truncating on open, not appending: a pid can be reused, and inheriting
-        // a dead run's bytes under a live handle would be worse than losing them.
-        let data = std::fs::File::create(&data_path) // stream: watermark-committed spool
-            .with_context(|| format!("open the spool {}", data_path.display()))?;
         let watermark_path = dir.join(format!("{handle}.watermark"));
-        crate::durable::replace(&watermark_path, "0\n")
-            .with_context(|| format!("open the watermark {}", watermark_path.display()))?;
+        let lock_path = dir.join(format!("{handle}.lock"));
         Ok(Spool {
-            data,
+            files,
+            data: None,
+            dir,
+            fresh: true,
             data_path,
-            lock_path: dir.join(format!("{handle}.lock")),
+            lock_path,
             watermark_path,
             written: 0,
         })
@@ -1206,19 +1284,60 @@ impl Spool {
     /// Returns an error when the append or the publish fails. A reader holding
     /// the lock delays nothing — see the type's docs.
     pub fn commit(&mut self, bytes: &[u8]) -> Result<()> {
-        self.data
-            .write_all(bytes)
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let data = if let Some(data) = &mut self.data {
+            data
+        } else {
+            self.files.create_dir_all(&self.dir).with_context(|| {
+                format!("create the live capture directory {}", self.dir.display())
+            })?;
+            // Truncating a fresh spool, not appending: a pid can be reused,
+            // and inheriting a dead run's bytes under a live handle would be
+            // worse than losing them.
+            let data = if self.fresh {
+                self.files.create(&self.data_path)
+            } else {
+                self.files.extend(&self.data_path)
+            }
+            .with_context(|| format!("open the spool {}", self.data_path.display()))?;
+            self.data.insert(data)
+        };
+        data.write_all(bytes)
             .with_context(|| format!("append to the spool {}", self.data_path.display()))?;
-        self.data
-            .flush()
+        data.flush()
             .with_context(|| format!("flush the spool {}", self.data_path.display()))?;
         self.written += bytes.len() as u64;
         // Unconditional: the rename is the atomicity, and a skipped publish has
         // no later one to carry it when the command goes quiet (CLOUD-2237).
-        crate::durable::replace(&self.watermark_path, format!("{}\n", self.written))
+        // UNSYNCED (CLOUD-3126): the watermark only says how far a live reader
+        // may read, and the seal removes it; a power loss loses a progress view,
+        // never a record. Synced, it was two fsyncs per chunk of every command.
+        self.files
+            .replace_as(
+                &self.watermark_path,
+                format!("{}\n", self.written).as_bytes(),
+                crate::durable::Persist::Atomic,
+            )
             .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
     }
+}
 
+/// A spool is a [`crate::stream::pump`] sink: each chunk is one [`Spool::commit`],
+/// appended and published before the pump reads the next.
+impl Write for Spool {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.commit(bytes).map_err(std::io::Error::other)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Spool {
     /// A second handle on the same spool, without truncating it.
     ///
     /// For the one case that needs it: a drain that hit its deadline leaves the
@@ -1233,13 +1352,21 @@ impl Spool {
     pub fn reopen(&self) -> Result<Self> {
         // stream: the spool is a byte stream committed by its watermark, which
         // `durable::replace` publishes; the data handle itself is the stream.
-        let data = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true) // stream:
-            .open(&self.data_path)
-            .with_context(|| format!("reopen the spool {}", self.data_path.display()))?;
+        // A spool never written stays unopened here too; its first commit
+        // appends rather than truncates.
+        let data = match self.data {
+            Some(_) => Some(
+                self.files
+                    .extend(&self.data_path)
+                    .with_context(|| format!("reopen the spool {}", self.data_path.display()))?,
+            ),
+            None => None,
+        };
         Ok(Spool {
+            files: self.files.clone(),
             data,
+            dir: self.dir.clone(),
+            fresh: false,
             data_path: self.data_path.clone(),
             lock_path: self.lock_path.clone(),
             watermark_path: self.watermark_path.clone(),
@@ -1255,15 +1382,24 @@ impl Spool {
     /// # Errors
     ///
     /// Returns an error when the record cannot be stored.
-    pub fn seal(self, repo_root: &Path, stream: Stream, bytes: &[u8]) -> Result<Capture> {
-        let capture = store(repo_root, stream, bytes)?;
+    pub fn seal(
+        self,
+        cache: &crate::run_cache::ParseCache,
+        repo_root: &Path,
+        stream: Stream,
+        bytes: &[u8],
+    ) -> Result<Capture> {
+        // ONE FILESYSTEM, the one the spool was opened on: a record sealed on
+        // another is one its own run cannot read back.
+        let files = self.files;
+        let capture = store(cache, &*files, repo_root, stream, bytes)?;
         drop(self.data);
         // Best effort: a spool file left behind names a run that ended, and the
         // next run with the same key truncates it. Failing the command because
         // bookkeeping could not be tidied would be the tail wagging the dog.
-        drop(std::fs::remove_file(&self.data_path));
-        drop(std::fs::remove_file(&self.watermark_path));
-        drop(std::fs::remove_file(&self.lock_path));
+        drop(files.remove_file(&self.data_path));
+        drop(files.remove_file(&self.watermark_path));
+        drop(files.remove_file(&self.lock_path));
         Ok(capture)
     }
 }
@@ -1280,13 +1416,21 @@ impl Spool {
 /// be read. A lock another party holds is [`LiveRead::Busy`], and an unopened or
 /// already-sealed handle is [`LiveRead::Absent`] — neither is an error.
 pub fn read_live(
+    cache: &crate::run_cache::ParseCache,
     repo_root: &Path,
     stream: LiveStream,
     key: &str,
     from: u64,
     limit: usize,
 ) -> Result<LiveRead> {
-    read_live_in(&live_dir(repo_root)?, stream, key, from, limit)
+    read_live_in(
+        cache.files(),
+        &live_dir(cache, repo_root)?,
+        stream,
+        key,
+        from,
+        limit,
+    )
 }
 
 /// [`read_live`] from a directory named outright — [`Spool::open_in`]'s seam.
@@ -1295,37 +1439,33 @@ pub fn read_live(
 ///
 /// As [`read_live`].
 pub fn read_live_in(
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     stream: LiveStream,
     key: &str,
     from: u64,
     limit: usize,
 ) -> Result<LiveRead> {
-    use std::io::{Read as _, Seek as _, SeekFrom};
+    use std::io::Read as _;
 
     let handle = live_handle(stream, key);
     let data_path = dir.join(&handle);
     let watermark_path = dir.join(format!("{handle}.watermark"));
     let lock_path = dir.join(format!("{handle}.lock"));
-    if !data_path.exists() {
+    if !files.exists(&data_path) {
         return Ok(LiveRead::Absent);
     }
 
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("open the spool lock {}", lock_path.display()))?;
-    match fs4::FileExt::try_lock_shared(&lock) {
-        Ok(()) => {}
-        Err(fs4::TryLockError::WouldBlock) => return Ok(LiveRead::Busy),
-        Err(fs4::TryLockError::Error(err)) => {
-            return Err(anyhow::Error::from(err))
-                .with_context(|| format!("take the spool lock {}", lock_path.display()));
-        }
-    }
-    let committed = std::fs::read_to_string(&watermark_path)
+    // HELD FOR THE ONE READ BELOW, so a second reader meeting it reads
+    // `Busy` and asks again; the writer never takes it.
+    let Some(lock) = files
+        .try_lock(&lock_path)
+        .with_context(|| format!("take the spool lock {}", lock_path.display()))?
+    else {
+        return Ok(LiveRead::Busy);
+    };
+    let committed = files
+        .source_text_at(&watermark_path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
@@ -1336,10 +1476,9 @@ pub fn read_live_in(
     }
     let available = committed - from;
     let want = usize::try_from(available).unwrap_or(usize::MAX).min(limit);
-    let mut file = std::fs::File::open(&data_path)
+    let mut file = files
+        .open_from(&data_path, from)
         .with_context(|| format!("open the spool {}", data_path.display()))?;
-    file.seek(SeekFrom::Start(from))
-        .with_context(|| format!("seek the spool {}", data_path.display()))?;
     let mut bytes = vec![0_u8; want];
     // `read_exact`, never `read_to_end`: the file may have grown past the
     // watermark since it was read, and a reader that took those bytes would be
@@ -1354,15 +1493,31 @@ pub fn read_live_in(
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn live_watermark(repo_root: &Path, stream: LiveStream, key: &str) -> Result<Option<u64>> {
-    Ok(live_watermark_in(&live_dir(repo_root)?, stream, key))
+pub fn live_watermark(
+    cache: &crate::run_cache::ParseCache,
+    repo_root: &Path,
+    stream: LiveStream,
+    key: &str,
+) -> Result<Option<u64>> {
+    Ok(live_watermark_in(
+        cache.files(),
+        &live_dir(cache, repo_root)?,
+        stream,
+        key,
+    ))
 }
 
 /// [`live_watermark`] in a directory named outright — [`Spool::open_in`]'s seam.
 #[must_use]
-pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u64> {
+pub fn live_watermark_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    stream: LiveStream,
+    key: &str,
+) -> Option<u64> {
     let path = dir.join(format!("{}.watermark", live_handle(stream, key)));
-    std::fs::read_to_string(&path)
+    files
+        .source_text_at(&path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
 }
@@ -1377,9 +1532,133 @@ pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u6
 ///
 /// Returns an error when the state root cannot be resolved or the record cannot
 /// be read.
-pub fn read(repo_root: &Path, capture: &Capture) -> Result<Vec<u8>> {
-    let path = captures_dir(repo_root)?.join(format!("{}-{}", capture.stream, capture.digest));
-    std::fs::read(&path).with_context(|| format!("read the capture {}", path.display()))
+pub fn read(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    capture: &Capture,
+) -> Result<Vec<u8>> {
+    read_in(files, &captures_dir(cache, repo_root)?, capture)
+}
+
+/// [`read`] from the capture store at `dir`, as [`store_in`] writes one.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    capture: &Capture,
+) -> Result<Vec<u8>> {
+    let path = dir.join(file_name(capture));
+    // BOUNDED BY WHAT WAS WRITTEN, never by a constant: a capture is not capped
+    // when stored, so a fixed bound here would store what it then refuses to
+    // read back. The bound is the stored file's own length, so a capture that
+    // was written always reads. Every caller of this whole form parses or
+    // selects over the whole text; they move to a streamed parse under S2
+    // (CLOUD-2904). A caller that only copies the bytes on uses [`copy_to`].
+    files
+        .open(&path)
+        .and_then(crate::fsio::stream::whole_bytes_of)
+        .with_context(|| format!("read the capture {}", path.display()))
+}
+
+/// Copy the capture `capture` points at to `out`, STREAMED chunk by chunk
+/// (S1): the escape that hands a capture to a program's stdin holds no more
+/// than a chunk of it. Returns the byte count copied.
+///
+/// # Errors
+///
+/// The state root cannot be resolved, the capture cannot be read, or `out`
+/// refuses a write.
+pub fn copy_to(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    capture: &Capture,
+    out: &mut dyn std::io::Write,
+) -> Result<u64> {
+    copy_in(files, &captures_dir(cache, repo_root)?, capture, out)
+}
+
+/// [`copy_to`] from the capture store at `dir`, as [`store_in`] writes one.
+///
+/// # Errors
+///
+/// As [`copy_to`].
+pub fn copy_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    capture: &Capture,
+    out: &mut dyn std::io::Write,
+) -> Result<u64> {
+    let path = dir.join(file_name(capture));
+    let mut copied = 0_u64;
+    let mut wrote = Ok(());
+    files
+        .open(&path)
+        .and_then(|stored| {
+            crate::fsio::stream::each_chunk_of(stored, |chunk| {
+                if wrote.is_ok() {
+                    wrote = out.write_all(chunk);
+                    copied += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+                }
+            })
+        })
+        .with_context(|| format!("read the capture {}", path.display()))?;
+    wrote?;
+    Ok(copied)
+}
+
+/// The capture `capture` points at, opened as a STREAM (S1/S2): a reader that
+/// pulls what it needs, chunk by chunk, never the whole capture.
+///
+/// # Errors
+///
+/// The state root cannot be resolved, or the capture cannot be opened.
+pub fn open(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    capture: &Capture,
+) -> Result<Box<dyn std::io::Read + Send>> {
+    let path = path_of(cache, repo_root, capture)?;
+    files
+        .open(&path)
+        .with_context(|| format!("read the capture {}", path.display()))
+}
+
+/// The file name the capture `capture` points at is stored under.
+fn file_name(capture: &Capture) -> String {
+    format!("{}-{}", capture.stream, capture.digest)
+}
+
+/// Where the capture `capture` points at is stored.
+fn path_of(
+    cache: &crate::run_cache::ParseCache,
+    repo_root: &Path,
+    capture: &Capture,
+) -> Result<std::path::PathBuf> {
+    Ok(captures_dir(cache, repo_root)?.join(file_name(capture)))
+}
+
+/// The stored length of the capture `capture` points at, read from its file.
+///
+/// # Errors
+///
+/// The state root cannot be resolved, or the capture is not there.
+pub fn stored_len(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    capture: &Capture,
+) -> Result<u64> {
+    let path = path_of(cache, repo_root, capture)?;
+    Ok(files
+        .meta(&path)
+        .with_context(|| format!("read the capture {}", path.display()))?
+        .len)
 }
 
 /// One top-level field of a stored JSON document, located in its view.
@@ -1393,6 +1672,9 @@ pub struct ViewField {
     pub to: usize,
     /// The content's length in bytes.
     pub bytes: usize,
+    /// The content's `o200k_base` tokens, as [`crate::o200k::chunked_tokens`]
+    /// counts them (CLOUD-2284).
+    pub tokens: u64,
 }
 
 /// Write a line-addressable view of a stored JSON object beside the store, and
@@ -1414,14 +1696,15 @@ pub struct ViewField {
 /// # Errors
 ///
 /// When the state root cannot be resolved or the view cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/mcp_dispatch.rs
-//MUTANT view-index-off-by-one|s@^                from: line + 1,$@                from: line,@|a_reduced_read_points_at_a_view_whose_lines_hold_each_field
 pub fn view(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
     bytes: &[u8],
 ) -> Result<Option<(PathBuf, Vec<ViewField>)>> {
-    let Ok(serde_json::Value::Object(document)) = serde_json::from_slice(bytes) else {
+    let Ok(batten_facts::json::Value::Object(document)) = batten_facts::json::from_slice(bytes)
+    else {
         return Ok(None);
     };
     let mut text = String::new();
@@ -1429,8 +1712,8 @@ pub fn view(
     let mut line = 0usize;
     for (key, value) in &document {
         let body = match value {
-            serde_json::Value::String(content) => content.clone(),
-            other => serde_json::to_string_pretty(other)?,
+            batten_facts::json::Value::String(content) => content.clone(),
+            other => batten_facts::json::to_string_pretty(other)?,
         };
         // RFC 6901 escaping, so the pointer the index prints is one `--field`
         // resolves even for a key carrying `/` or `~`.
@@ -1446,10 +1729,10 @@ pub fn view(
         // Emptiness is a property of the VALUE, never of its rendering: a string
         // whose text is `null` or `[]` is content.
         let empty = match value {
-            serde_json::Value::Null => true,
-            serde_json::Value::String(content) => content.is_empty(),
-            serde_json::Value::Array(items) => items.is_empty(),
-            serde_json::Value::Object(fields) => fields.is_empty(),
+            batten_facts::json::Value::Null => true,
+            batten_facts::json::Value::String(content) => content.is_empty(),
+            batten_facts::json::Value::Array(items) => items.is_empty(),
+            batten_facts::json::Value::Object(fields) => fields.is_empty(),
             _ => false,
         };
         if !empty {
@@ -1458,18 +1741,22 @@ pub fn view(
                 from: line + 1,
                 to: line + lines,
                 bytes: body.len(),
+                tokens: crate::o200k::chunked_tokens(body.as_bytes()),
             });
         }
         text.push_str(&body);
         text.push('\n');
         line += lines;
     }
-    let dir = captures_dir(repo_root)?;
+    let dir = captures_dir(cache, repo_root)?;
     let path = view_path_in(&dir, &capture.digest);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+        files
+            .create_dir_all(parent)
+            .with_context(|| format!("create {}", parent.display()))?;
     }
-    crate::durable::replace(&path, text.as_bytes())
+    files
+        .replace(&path, text.as_bytes())
         .with_context(|| format!("write the view {}", path.display()))?;
     Ok(Some((path, index)))
 }
@@ -1485,14 +1772,160 @@ pub fn view(
 /// # Errors
 ///
 /// When the state root cannot be resolved or the view cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT result-view-unflattened|s@^            serde_json::Value::Object(fields) if !fields.is_empty() => {$@            serde_json::Value::Object(fields) if fields.is_empty() => {@|an_oversized_result_becomes_a_pointer_to_a_view_of_its_text
 pub fn result_view(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
 ) -> Result<(PathBuf, Vec<ViewField>)> {
-    result_view_spilled(repo_root, capture, result, &[])
+    result_view_spilled(cache, files, repo_root, capture, result, &[])
+}
+
+/// THE ONE POINTER TO STORED OUTPUT (CLOUD-2284), and every site that stores
+/// output in place of printing it builds its line here: a bounded or spilled
+/// tool result, an `mcp call` reduction, a gate log, an advisory overflow and a
+/// captured `exec`. One function, so no two of them can drift.
+///
+/// Each subject is a view field with its lines, bytes and tokens, then each
+/// stored capture's handle; the view is the only route, read in one hop with
+/// offset and limit. No command is named: `--field` alone prints a header, and
+/// a spilled leaf is no JSON document, so a command was a route that chained.
+#[must_use]
+pub fn pointer(path: &Path, index: &[ViewField], stored: &[&Capture]) -> crate::refusal::Refusal {
+    let subjects: Vec<crate::verdict::Subject> = coalesced(index)
+        .iter()
+        .map(|field| {
+            crate::verdict::artifact(&format!(
+                "{}:{}-{}({}B {}T)",
+                field.pointer, field.from, field.to, field.bytes, field.tokens
+            ))
+        })
+        .chain(
+            stored
+                .iter()
+                .map(|capture| crate::verdict::artifact(&capture.handle())),
+        )
+        .collect();
+    crate::refusal::Refusal::engine(
+        crate::error::Native::OutputPointNow,
+        &subjects,
+        crate::refusal::Fix::None,
+    )
+    .with_only_document_route(&path.display().to_string())
+    .with_severity(crate::grammar::Severity::Note)
+}
+
+/// The fields a pointer names: each view field under its ADDRESS, the pointer
+/// cut at its first array index and at two keys, with the ranges, bytes and
+/// tokens of everything under it summed. A pointer naming every leaf grows with
+/// the payload it exists to keep out of the window (a sed edit's diff named each
+/// of its hundreds of lines); the view still carries every leaf's own heading.
+///
+/// A LONE LEAF KEEPS ITS OWN POINTER: cutting is for a pointer that would
+/// otherwise name many, and an MCP answer's one `/0/text` cut to `/` named the
+/// whole response instead of the field it spilled.
+fn coalesced(index: &[ViewField]) -> Vec<ViewField> {
+    // Each address with the original pointer of its first leaf and how many it
+    // holds, so a group of one can give its pointer back.
+    let mut fields: Vec<(ViewField, String, usize)> = Vec::new();
+    for field in index {
+        // A LEADING index is part of the address — an MCP answer is a content
+        // array, and `/0/text` is its field — so the cut applies after it.
+        let mut segments = field.pointer.split('/').skip(1).peekable();
+        let lead = segments
+            .next_if(|segment| segment.parse::<usize>().is_ok())
+            .map_or_default(|index| format!("/{index}"));
+        let address: String = segments
+            .take_while(|segment| segment.parse::<usize>().is_err())
+            .take(2)
+            .fold(lead, |address, segment| format!("{address}/{segment}"));
+        let address = if address.is_empty() {
+            String::from("/")
+        } else {
+            address
+        };
+        match fields.last_mut() {
+            Some((last, _, held)) if last.pointer == address => {
+                last.from = last.from.min(field.from);
+                last.to = last.to.max(field.to);
+                last.bytes += field.bytes;
+                last.tokens += field.tokens;
+                *held += 1;
+            }
+            _ => fields.push((
+                ViewField {
+                    pointer: address,
+                    ..field.clone()
+                },
+                field.pointer.clone(),
+                1,
+            )),
+        }
+    }
+    fields
+        .into_iter()
+        .map(|(group, leaf, held)| {
+            if held == 1 {
+                ViewField {
+                    pointer: leaf,
+                    ..group
+                }
+            } else {
+                group
+            }
+        })
+        .collect()
+}
+
+/// [`pointer`], rendered as the one line a channel of lines carries.
+#[must_use]
+pub fn pointer_line(path: &Path, index: &[ViewField], stored: &[&Capture]) -> String {
+    pointer(path, index, stored).render_finding(crate::refusal::Arm::Pointer)
+}
+
+/// Stored text captures as [`pointer`]'s line, over a view with one section
+/// per stream (`/stdout`, `/stderr`, `/advisory`), keyed by the first: the same
+/// view [`result_view`] writes for a bounded result. `None` when a capture will
+/// not read, or every stream was empty.
+#[must_use]
+pub fn streams_pointer(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    captures: &[Capture],
+) -> Option<String> {
+    let mut document = batten_facts::json::Map::new();
+    for capture in captures {
+        let bytes = read(cache, files, repo_root, capture).ok()?;
+        document.insert(
+            capture.stream.to_owned(),
+            batten_facts::json::Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+        );
+    }
+    let key = captures.first()?;
+    let (path, index) = result_view(
+        cache,
+        files,
+        repo_root,
+        key,
+        &batten_facts::json::Value::Object(document),
+    )
+    .ok()?;
+    let stored: Vec<&Capture> = captures.iter().collect();
+    (!index.is_empty()).then(|| pointer_line(&path, &index, &stored))
+}
+
+impl From<Handle> for Capture {
+    /// The capture a parsed handle names. Its byte count is not in the handle,
+    /// and nothing that addresses a capture by handle reads it.
+    fn from(handle: Handle) -> Self {
+        Capture {
+            stream: handle.stream.as_str(),
+            bytes: 0,
+            digest: handle.digest,
+        }
+    }
 }
 
 /// [`result_view`], where some text leaves were spilled to files by the
@@ -1504,34 +1937,44 @@ pub fn result_view(
 ///
 /// When the state root cannot be resolved, a spilled file cannot be read, or
 /// the view cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT spilled-section-unstreamed|s@^            copy_counted(source, \&mut at.out)?$@            (0, 0)@|an_oversized_result_becomes_a_pointer_to_a_view_of_its_text
 pub fn result_view_spilled(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     capture: &Capture,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     spills: &[(String, PathBuf)],
 ) -> Result<(PathBuf, Vec<ViewField>)> {
     struct Walk<'a> {
-        out: std::io::BufWriter<std::fs::File>,
+        files: &'a dyn crate::fsio::files::Files,
+        out: std::io::BufWriter<Box<dyn Write + Send>>,
         index: Vec<ViewField>,
         line: usize,
         spills: &'a [(String, PathBuf)],
     }
-    fn walk(pointer: &str, value: &serde_json::Value, at: &mut Walk<'_>) -> Result<()> {
+    fn walk(pointer: &str, value: &batten_facts::json::Value, at: &mut Walk<'_>) -> Result<()> {
         match value {
-            serde_json::Value::Object(fields) if !fields.is_empty() => {
+            batten_facts::json::Value::Object(fields) if !fields.is_empty() => {
                 for (key, child) in fields {
                     let escaped = key.replace('~', "~0").replace('/', "~1");
                     walk(&format!("{pointer}/{escaped}"), child, at)?;
                 }
                 return Ok(());
             }
-            serde_json::Value::Null => return Ok(()),
+            // ARRAYS ARE WALKED TOO (CLOUD-2284): an MCP content array is
+            // `[{"type": "text", "text": …}]`, and written whole it put its
+            // text under `## /` as one escaped line, the spill marker inside.
+            batten_facts::json::Value::Array(items) if !items.is_empty() => {
+                for (index, child) in items.iter().enumerate() {
+                    walk(&format!("{pointer}/{index}"), child, at)?;
+                }
+                return Ok(());
+            }
+            batten_facts::json::Value::Null => return Ok(()),
             _ => {}
         }
         let spilled = match value {
-            serde_json::Value::String(content) => at
+            batten_facts::json::Value::String(content) => at
                 .spills
                 .iter()
                 .find(|(marker, _)| marker == content)
@@ -1542,8 +1985,8 @@ pub fn result_view_spilled(
         // rendered; any other leaf is rendered here, and left out if that is empty.
         let body = match (spilled, value) {
             (Some(_), _) => String::new(),
-            (None, serde_json::Value::String(content)) => content.clone(),
-            (None, other) => serde_json::to_string_pretty(other)?,
+            (None, batten_facts::json::Value::String(content)) => content.clone(),
+            (None, other) => batten_facts::json::to_string_pretty(other)?,
         };
         if spilled.is_none() && body.is_empty() {
             return Ok(());
@@ -1551,32 +1994,42 @@ pub fn result_view_spilled(
         let pointer = if pointer.is_empty() { "/" } else { pointer };
         writeln!(at.out, "## {pointer}")?;
         at.line += 1;
-        let (bytes, lines) = if let Some(source) = spilled {
-            copy_counted(source, &mut at.out)?
+        let (bytes, lines, tokens) = if let Some(source) = spilled {
+            // One-line JSON is pretty-printed under the cap (CLOUD-2284), so a
+            // line range means something; above it the leaf streams as it was.
+            match pretty_json(at.files, source)? {
+                Some(pretty) => write_counted(pretty.as_bytes(), &mut at.out)?,
+                None => copy_counted(at.files, source, &mut at.out)?,
+            }
         } else {
-            at.out.write_all(body.as_bytes())?;
-            (body.len(), body.matches('\n').count() + 1)
+            write_counted(body.as_bytes(), &mut at.out)?
         };
         at.index.push(ViewField {
             pointer: pointer.to_owned(),
             from: at.line + 1,
             to: at.line + lines,
             bytes,
+            tokens,
         });
         at.out.write_all(b"\n")?;
         at.line += lines;
         Ok(())
     }
-    let dir = captures_dir(repo_root)?;
+    let dir = captures_dir(cache, repo_root)?;
     let path = view_path_in(&dir, &capture.digest);
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("the view {} has no directory", path.display()))?;
-    std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    files
+        .create_dir_all(parent)
+        .with_context(|| format!("create {}", parent.display()))?;
     let staging = parent.join(format!(".{}.{}.tmp", capture.digest, std::process::id()));
-    let file = std::fs::File::create(&staging) // stream: a view, committed by the rename below
+    // A stream: a view, committed by the rename below.
+    let file = files
+        .create(&staging)
         .with_context(|| format!("write the view {}", staging.display()))?;
     let mut at = Walk {
+        files,
         out: std::io::BufWriter::new(file),
         index: Vec::new(),
         line: 0,
@@ -1586,21 +2039,115 @@ pub fn result_view_spilled(
         at.out.flush()?;
         Ok(())
     });
+    let Walk { out, index, .. } = at;
+    drop(out);
     if let Err(problem) = walked {
-        let _ = std::fs::remove_file(&staging);
+        let _ = files.remove_file(&staging);
         return Err(problem);
     }
-    std::fs::rename(&staging, &path)
+    files
+        .rename(&staging, &path)
         .with_context(|| format!("write the view {}", path.display()))?;
-    Ok((path, at.index))
+    Ok((path, index))
 }
 
-/// Copy `source` into `out`, returning its bytes and its line count.
-fn copy_counted(source: &Path, out: &mut impl Write) -> Result<(usize, usize)> {
-    let mut file = std::fs::File::open(source)
+/// Record which lines of `view` hold each field, under the capture `digest`,
+/// so `capture show <handle> --field` resolves a field of a capture that is not
+/// itself a JSON document (CLOUD-2284).
+///
+/// A spilled leaf is stored as its raw text, so `--field` refused it as "not a
+/// JSON document" while the pointer beside it named that very field. The index
+/// sits beside the view (`views/<digest>.json`), one per stored leaf, and names
+/// the view and each field's line range in it: the same lines the pointer
+/// printed, so both routes land on one section.
+///
+/// # Errors
+///
+/// When the state root cannot be resolved or the index cannot be written.
+pub fn write_view_index(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    digest: &str,
+    view: &Path,
+    index: &[ViewField],
+) -> Result<()> {
+    let fields: Vec<batten_facts::json::Value> = index
+        .iter()
+        .map(|field| batten_facts::json::json!({ "pointer": field.pointer, "from": field.from, "to": field.to }))
+        .collect();
+    let document =
+        batten_facts::json::json!({ "view": view.display().to_string(), "fields": fields });
+    let path = captures_dir(cache, repo_root)?
+        .join("views")
+        .join(format!("{digest}.json"));
+    files
+        .replace(&path, document.to_string().as_bytes())
+        .with_context(|| format!("write the view index {}", path.display()))
+}
+
+/// The text of the field `pointer` of the capture `digest`, read from the
+/// view its index names (CLOUD-2284); `None` where no index names the field.
+#[must_use]
+pub fn view_field(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    digest: &str,
+    pointer: &str,
+) -> Option<Vec<u8>> {
+    let dir = captures_dir(cache, repo_root).ok()?.join("views");
+    let raw = files.open(&dir.join(format!("{digest}.json"))).ok()?;
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    let field = document["fields"]
+        .as_array()?
+        .iter()
+        .find(|field| field["pointer"] == pointer)?;
+    let from = usize::try_from(field["from"].as_u64()?).ok()?;
+    let to = usize::try_from(field["to"].as_u64()?).ok()?;
+    let view = files
+        .source_text(Path::new(document["view"].as_str()?))
+        .ok()?;
+    let lines: Vec<&str> = view.split('\n').collect();
+    Some(lines.get(from.checked_sub(1)?..to)?.join("\n").into_bytes())
+}
+
+/// The view lines `from ..= to` the field `pointer` of the capture `digest`
+/// occupies, as its index names them (task #49); `None` where no index names
+/// the field.
+#[must_use]
+pub fn view_range(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    digest: &str,
+    pointer: &str,
+) -> Option<(u64, u64)> {
+    let dir = captures_dir(cache, repo_root).ok()?.join("views");
+    let raw = files.open(&dir.join(format!("{digest}.json"))).ok()?;
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    let field = document["fields"]
+        .as_array()?
+        .iter()
+        .find(|field| field["pointer"] == pointer)?;
+    Some((field["from"].as_u64()?, field["to"].as_u64()?))
+}
+
+/// Copy `source` into `out`, returning its bytes, its line count and its
+/// tokens.
+fn copy_counted(
+    files: &dyn crate::fsio::files::Files,
+    source: &Path,
+    out: &mut impl Write,
+) -> Result<(usize, usize, u64)> {
+    let mut file = files
+        .open(source)
         .with_context(|| format!("read the spilled leaf {}", source.display()))?;
     let mut chunk = vec![0_u8; 64 * 1024];
     let (mut bytes, mut newlines) = (0usize, 0usize);
+    let mut tokens = crate::o200k::Chunked::default();
     loop {
         let read = std::io::Read::read(&mut file, &mut chunk)?;
         if read == 0 {
@@ -1611,9 +2158,50 @@ fn copy_counted(source: &Path, out: &mut impl Write) -> Result<(usize, usize)> {
             .iter()
             .fold(0, |count, byte| count + usize::from(*byte == b'\n'));
         bytes += read;
+        tokens.feed(piece);
         out.write_all(piece)?;
     }
-    Ok((bytes, newlines + 1))
+    Ok((bytes, newlines + 1, tokens.counted()))
+}
+
+/// Write a rendered section, returning what [`copy_counted`] returns.
+fn write_counted(body: &[u8], out: &mut impl Write) -> Result<(usize, usize, u64)> {
+    out.write_all(body)?;
+    let newlines = body
+        .iter()
+        .fold(0, |count, byte| count + usize::from(*byte == b'\n'));
+    Ok((body.len(), newlines + 1, crate::o200k::chunked_tokens(body)))
+}
+
+/// A spilled leaf that is one line of JSON, pretty-printed (CLOUD-2284); `None`
+/// over [`crate::stream_input::RESTORE_MAX_BYTES`], for a leaf already on many
+/// lines, and for anything that is not one JSON object or array.
+fn pretty_json(files: &dyn crate::fsio::files::Files, source: &Path) -> Result<Option<String>> {
+    let bytes = files
+        .meta(source)
+        .with_context(|| format!("read the spilled leaf {}", source.display()))?
+        .len;
+    if bytes > crate::stream_input::RESTORE_MAX_BYTES {
+        return Ok(None);
+    }
+    let raw = files
+        .open(source)
+        .and_then(crate::fsio::stream::whole_bytes_of)
+        .with_context(|| format!("read the spilled leaf {}", source.display()))?;
+    let Ok(text) = std::str::from_utf8(&raw) else {
+        return Ok(None);
+    };
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if line.contains('\n') {
+        return Ok(None);
+    }
+    let Ok(value) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
+        return Ok(None);
+    };
+    if !(value.is_object() || value.is_array()) {
+        return Ok(None);
+    }
+    Ok(Some(batten_facts::json::to_string_pretty(&value)?))
 }
 
 /// Where the view of the capture `digest` lives in the store `dir`.
@@ -1621,18 +2209,43 @@ fn view_path_in(dir: &Path, digest: &str) -> PathBuf {
     dir.join("views").join(format!("{digest}.md"))
 }
 
-/// Whether `path` is a view in `repo_root`'s capture store (CLOUD-2228).
+/// Whether `path` is in `repo_root`'s capture store: a view, a stored capture
+/// (`response-<digest>`, a spilled leaf among them), or the store itself
+/// (CLOUD-2228).
 ///
-/// The bound's pointer names a view as the route back to the text, so a read of
-/// one is the route being followed: bounding it again handed back a second
-/// pointer, and the text was never reachable by the route printed.
+/// The bound's pointer names the store as the route back to the text, so a
+/// read there is the route being followed: bounding it again handed back a
+/// second pointer, and the text was never reachable by the route printed.
+/// **THE WHOLE STORE, NOT ONLY `views/`:** a read of a spilled leaf's own
+/// `response-<digest>` file was bounded into a pointer to a view of itself,
+/// measured on PR #1276's session. A relative `path` is taken against the
+/// process's directory, and both sides are compared canonical where they
+/// exist, so `/tmp` and its resolved spelling are one store.
 #[must_use]
-pub fn is_view(repo_root: &Path, path: &Path) -> bool {
-    let Ok(dir) = captures_dir(repo_root) else {
+pub fn is_view(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    path: &Path,
+) -> bool {
+    let Ok(dir) = captures_dir(cache, repo_root) else {
         return false;
     };
-    path.parent() == Some(dir.join("views").as_path())
-        && path.extension().and_then(|ext| ext.to_str()) == Some("md")
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cache
+            .standing()
+            .map_or_else(|_| path.to_path_buf(), |here| here.join(path))
+    };
+    // Both sides through the same resolution, so a platform's verbatim
+    // prefix is on both or neither.
+    let canonical = |path: &Path| {
+        files
+            .canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    absolute.starts_with(&dir) || canonical(&absolute).starts_with(canonical(&dir))
 }
 
 // --- navigation (CLOUD-121) --------------------------------------------------
@@ -1919,8 +2532,12 @@ pub fn select(handle: &Handle, bytes: &[u8], selection: &Selection) -> Selected 
 ///
 /// Returns an error when the state root cannot be resolved, or when the store
 /// exists and cannot be read.
-pub fn list(repo_root: &Path) -> Result<Vec<Capture>> {
-    list_in(&captures_dir(repo_root)?)
+pub fn list(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Vec<Capture>> {
+    list_in(files, &captures_dir(cache, repo_root)?)
 }
 
 /// [`list`] over a store directory named outright — [`store_in`]'s seam.
@@ -1928,17 +2545,16 @@ pub fn list(repo_root: &Path) -> Result<Vec<Capture>> {
 /// # Errors
 ///
 /// As [`list`].
-pub fn list_in(dir: &Path) -> Result<Vec<Capture>> {
+pub fn list_in(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<Vec<Capture>> {
     let dir = dir.to_path_buf();
-    if !dir.exists() {
+    if !files.exists(&dir) {
         return Ok(Vec::new());
     }
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(&dir)
+    for name in files
+        .list(&dir)
         .with_context(|| format!("read the capture store {}", dir.display()))?
     {
-        let entry = entry.with_context(|| format!("read the capture store {}", dir.display()))?;
-        let name = entry.file_name().to_string_lossy().into_owned();
         // A file the store did not write is skipped rather than reported: the
         // directory is Batten's, but a stray file there is not evidence about any
         // command, and inventing a capture from one would be a fabricated pointer.
@@ -1948,13 +2564,15 @@ pub fn list_in(dir: &Path) -> Result<Vec<Capture>> {
         if Handle::parse(&format!("{stream}:{digest}")).is_err() {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(meta) = files.meta(&dir.join(&name)) else {
+            continue;
+        };
         let Some(stream) = Stream::ALL.iter().find(|known| known.as_str() == stream) else {
             continue;
         };
         found.push(Capture {
             stream: stream.as_str(),
-            bytes: meta.len(),
+            bytes: meta.len,
             digest: digest.to_owned(),
         });
     }
@@ -1985,11 +2603,11 @@ pub struct CallRow {
     pub session: String,
     /// Which surface the bytes came from — a fixed token, never a path.
     pub source: String,
-    /// The harness, as [`crate::hook::Harness::as_str`] spells it.
+    /// The harness, as [`crate::config_model::Harness::as_str`] spells it.
     pub host: String,
     /// The tool the host named.
     pub tool: String,
-    /// The event, as [`crate::hook::Event::as_str`] spells it.
+    /// The event, as [`crate::config_model::Event::as_str`] spells it.
     pub event: String,
     /// The fidelity, as [`Fidelity::as_str`] spells it.
     pub fidelity: String,
@@ -2020,51 +2638,9 @@ pub struct CallRow {
     pub absent: Option<String>,
 }
 
-/// The bound on response captures (CLOUD-918).
-///
-/// Enforced **at write time**, and the trigger is the write — never a clock,
-/// never a schedule, never a background sweeper. That is
-/// `rules/toolchain.md`'s split between a gate and a schedule, and
-/// [`prune`]'s own doc already refuses a time-based sweeper on the same grounds.
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct CaptureConfig {
-    /// Total response-capture bytes the store may hold. Absent means the default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bytes: Option<u64>,
-    /// Response-capture records the store may hold. Absent means the default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_records: Option<u64>,
-    /// The payload size at which a rendered response switches from carrying the
-    /// bytes to carrying an address (CLOUD-1367).
-    ///
-    /// **An ECONOMIC threshold and nothing else.** A payload at or under it is
-    /// cheaper to send than an address plus the round trip to resolve one; over
-    /// it, the address wins. Absent means [`DEFAULT_INLINE_MAX_BYTES`].
-    ///
-    /// It is deliberately NOT a privacy or safety cap. Those refuse to emit
-    /// content at all and are their own rows; this one only ever changes the
-    /// REPRESENTATION, and both routes carry the same semantic result. Reusing
-    /// one number for both would mean a measurement about token cost silently
-    /// deciding what may leave the process.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inline_max_bytes: Option<u64>,
-    /// The `o200k` token count over which ANY tool's result reaches the model as
-    /// a pointer to its stored view rather than as its text (CLOUD-2223).
-    /// Absent means [`DEFAULT_RESULT_MAX_TOKENS`].
-    ///
-    /// Tokens, because the window is spent in tokens: a byte or line count is a
-    /// proxy that is 3-4x out on code and worse on dense text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result_max_tokens: Option<u64>,
-}
-
-/// A result leaf at or under this many bytes is the result's SHAPE (a path, a
-/// count, a mode), never its payload, so it stays in place when a result is
-/// bounded (CLOUD-2223, CLOUD-2224).
-pub const LEAF_KEEP_BYTES: usize = 256;
+// Kept in `stream_input`, which bounds a result by it (CLOUD-2789).
+// The section's declaration lives with the model (CLOUD-2789).
+use crate::config_model::CaptureConfig;
 
 /// The default bound on a tool result the model reads whole (CLOUD-2223), in
 /// `o200k` tokens. Measured on PR #1132: one task log read whole was 57,764
@@ -2099,8 +2675,6 @@ pub fn exceeds_o200k(texts: &[&str], bound: u64) -> bool {
 
 /// [`exceeds_o200k`]'s walk over any counter, so the case proving it stops can
 /// count what it was asked to encode.
-//MUTANT-SUITE crates/batten/src/capture.rs
-//MUTANT token-count-never-stops|s@^            if counted > bound {$@            if false {@|counting_stops_once_the_bound_is_passed
 fn exceeds_counting(texts: &[&str], bound: u64, mut count: impl FnMut(&str) -> u64) -> bool {
     const CHUNK: usize = 16 * 1024;
     let mut counted: u64 = 0;
@@ -2127,8 +2701,666 @@ fn exceeds_counting(texts: &[&str], bound: u64, mut count: impl FnMut(&str) -> u
     false
 }
 
+// THE PROCESS ADAPTER over `crate::stream` (#1276): every capture of a child's
+// streams goes through [`Streamed`] or [`drained`]. Here, not in `exec`:
+// `secrets` reached `exec` for it, which pulled `task` along and took `secrets`
+// past the deepest closure `tests/it/module_closure.rs` records, and a new leaf
+// module under `exec` added one to every module spawning through `exec`. This
+// module is already in both closures, so the move grows neither.
+
+/// [`std::process::Command::output`] and [`std::process::Child::wait_with_output`],
+/// with every stream through [`pump`](crate::stream::pump) (#1276).
+///
+/// The same [`std::process::Output`] comes back, so a call site changes only
+/// its method name. What changes underneath: stdin is closed as `output` closes
+/// it, and stdout and stderr are each pumped on their own thread
+/// ([`drive`]) into a [`Shared`](crate::stream::Shared) buffer chunk by chunk while the child
+/// runs, instead of `std`'s private read-to-end. A caller that also wants the
+/// bytes live, or in a spool, pumps the child's pipes itself into those sinks.
+pub trait Streamed {
+    /// The child's status and both streams, pumped as they were written. Every
+    /// stream takes `output`'s default: stdin closed, stdout and stderr piped.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output(&mut self) -> std::io::Result<std::process::Output> {
+        self.streamed_output_keeping(Keep::NONE)
+    }
+
+    /// [`Streamed::streamed_output`] with `stdin` as the child's stdin: a file
+    /// or a pipe the caller hands over, since a command's own stdio cannot be
+    /// read back to carry it onto the runtime that drives the child.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_from(
+        &mut self,
+        stdin: std::process::Stdio,
+    ) -> std::io::Result<std::process::Output> {
+        self.streamed_output_set(Stdios {
+            stdin: Some(stdin),
+            ..Stdios::default()
+        })
+    }
+
+    /// [`Streamed::streamed_output`] with each stream `stdios` names handed to
+    /// the child as given (a file, a pipe of the caller's), and every other one
+    /// at `output`'s default. A stream handed over is not captured.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_set(&mut self, stdios: Stdios) -> std::io::Result<std::process::Output>;
+
+    /// [`Streamed::streamed_output`] for a command whose caller already set
+    /// some of its streams: each stream `keep` names is left exactly as set,
+    /// and only the others take `output`'s default. A kept stream that is not a
+    /// pipe captures nothing, as under `output`.
+    ///
+    /// `std` cannot be asked which streams a `Command` already has, and
+    /// `output` alone knows; so the caller says, and the `stream-keep-set`
+    /// recipe (`crates/batten-codemods`) said it at every chain that set one.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_keeping(&mut self, keep: Keep) -> std::io::Result<std::process::Output>;
+}
+
+/// Which of a command's streams its caller set before capturing it.
+/// The streams a caller hands a child itself ([`Streamed::streamed_output_set`]):
+/// a stream left `None` takes `output`'s default.
+#[derive(Debug, Default)]
+pub struct Stdios {
+    /// The child's stdin, where the caller hands one.
+    pub stdin: Option<std::process::Stdio>,
+    /// The child's stdout, where the caller hands one; it is then not captured.
+    pub stdout: Option<std::process::Stdio>,
+    /// The child's stderr, where the caller hands one; it is then not captured.
+    pub stderr: Option<std::process::Stdio>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keep {
+    /// Stdin was set.
+    pub stdin: bool,
+    /// Stdout was set.
+    pub stdout: bool,
+    /// Stderr was set.
+    pub stderr: bool,
+}
+
+impl Keep {
+    /// No stream was set: every one takes `output`'s default.
+    pub const NONE: Self = Self {
+        stdin: false,
+        stdout: false,
+        stderr: false,
+    };
+}
+
+/// What a child is fed on stdin by [`drained_within`]: bytes in hand, or a
+/// spooled file copied a chunk at a time, never read whole.
+#[derive(Debug, Clone)]
+pub enum Feed {
+    /// These bytes.
+    Bytes(Vec<u8>),
+    /// The file at this path, streamed.
+    File(std::path::PathBuf),
+}
+
+/// A child's output, and whether [`drained_within`]'s bound ended it.
+#[derive(Debug)]
+pub struct Drained {
+    /// Its exit and what it said; a killed child's exit is the kill's.
+    pub output: std::process::Output,
+    /// The bound passed first and the child's group was killed.
+    pub timed_out: bool,
+}
+
+/// [`drained_within`] fed `body`, with no bound: the child's exit and what it
+/// said.
+///
+/// # Errors
+///
+/// As [`drained_within`].
+pub fn drained(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    body: Option<Vec<u8>>,
+) -> std::io::Result<std::process::Output> {
+    runtime.block_on(drained_on(child, body))
+}
+
+/// [`drained`] on the runtime the caller is already driving (CLOUD-3135).
+///
+/// # Errors
+///
+/// As [`drive`].
+pub async fn drained_on(
+    child: compio::process::Child,
+    body: Option<Vec<u8>>,
+) -> std::io::Result<std::process::Output> {
+    drained_within_on(
+        child,
+        body.map(Feed::Bytes),
+        Timing {
+            bound: None,
+            term_grace: None,
+            drain: crate::stream::DRAIN_GRACE,
+            end_group: false,
+        },
+    )
+    .await
+    .map(|drained| drained.output)
+}
+
+/// A compio child's exit and what it said into buffers: [`drive`] with each
+/// output collected whole.
+///
+/// # Errors
+///
+/// As [`drive`].
+pub fn drained_within(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+) -> std::io::Result<Drained> {
+    runtime.block_on(drained_within_on(child, feed, timing))
+}
+
+/// [`drained_within`] on the runtime the caller is already driving
+/// (CLOUD-3135), over [`drive_on`].
+///
+/// # Errors
+///
+/// As [`drive`].
+pub async fn drained_within_on(
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+) -> std::io::Result<Drained> {
+    let out = crate::stream::Shared::new(Vec::new());
+    let err = crate::stream::Shared::new(Vec::new());
+    let (status, timed_out) = drive_on(
+        child,
+        feed,
+        timing,
+        (
+            (vec![Box::new(out.clone())], vec![Box::new(err.clone())]),
+            None,
+        ),
+    )
+    .await?;
+    Ok(Drained {
+        output: std::process::Output {
+            status,
+            stdout: out.bytes(),
+            stderr: err.bytes(),
+        },
+        timed_out,
+    })
+}
+
+/// A completion runtime for one child, and the child spawned in it by `spawn`:
+/// a child's pipes attach to the runtime current at its spawn, so the runtime
+/// that drives it ([`drive`]) must be the one it was spawned in.
+///
+/// # Errors
+///
+/// No runtime can be built, or `spawn`'s.
+pub fn spawned<C>(
+    spawn: impl FnOnce() -> std::io::Result<C>,
+) -> std::io::Result<(compio::runtime::Runtime, C)> {
+    let runtime = batten_ambient::runtime::shared()?;
+    let child = runtime.enter(spawn)?;
+    Ok((runtime, child))
+}
+
+/// `command` as a child a completion runtime drives ([`drive`]): its program,
+/// arguments, environment and directory as it holds them. Its stdio and group
+/// are the caller's to set on the result.
+#[must_use]
+pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
+    // THE COMMAND'S OWN ENVIRONMENT, AND ONLY IT (CLOUD-2904 AU30): the door
+    // that built `command` already stated its run's environment on it, a
+    // sealed one's host names removed one by one, so `get_envs` holds all of
+    // it. Re-reading the process slot here put another run's names on this
+    // run's child.
+    let mut built = batten_ambient::process::compio_declared_in(
+        &batten_ambient::host::HostEnv::open(),
+        command.get_program(),
+    );
+    built.args(command.get_args());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => built.env(name, value),
+            None => built.env_remove(name),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        built.current_dir(dir);
+    }
+    built
+}
+
+/// How long [`drive`] lets a child run and drain.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// How long the child may run before its group is ended; `None`, forever.
+    pub bound: Option<std::time::Duration>,
+    /// Past the bound, how long a `TERM` has before the group is killed;
+    /// `None` kills at once.
+    pub term_grace: Option<std::time::Duration>,
+    /// After the child exits, how long its pipes have to close.
+    pub drain: std::time::Duration,
+    /// End the child's whole group once it exits, before the drain: a suite's
+    /// leader answered, so whatever it left behind holding a pipe goes too.
+    pub end_group: bool,
+}
+
+/// The sinks one output of [`drive`] is written to, a chunk at a time, in order.
+pub type Sinks = Vec<Box<dyn std::io::Write>>;
+
+/// Run a compio child to its exit on `runtime`, the completion runtime in this
+/// thread it was spawned in ([`spawned`]),
+/// never a thread per pipe or per wait (CLOUD-2692): `feed` written to its
+/// stdin, or stdin closed, and each piped output written chunk by chunk to its
+/// [`Sinks`] as it arrives. Its exit, and whether `bound` ended it.
+///
+/// THE FEED IS A TASK TOO, written beside the reads so a child that fills
+/// stderr before reading all of stdin cannot deadlock it (review of #848). A
+/// write the child refused decides nothing: its exit does.
+///
+/// A `bound` that passes before the child exits kills its group (the child
+/// leads one: [`crate::exec::lead_group`]); the child is still reaped.
+///
+/// THE DRAIN IS BOUNDED AFTER THE EXIT: a grandchild still holding a write end
+/// means EOF never comes, so once the child is reaped its pipes have `grace`
+/// to close, and every chunk that arrived was already written.
+///
+/// # Errors
+///
+/// No runtime can be built, the child cannot be waited for, or a pipe read or
+/// a sink write fails.
+pub fn drive(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+    sinks: ((Sinks, Sinks), Option<Watching<'_>>),
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    runtime.block_on(drive_on(child, feed, timing, sinks))
+}
+
+/// [`drive`] on the runtime the caller is already driving (CLOUD-3135): a
+/// step graph's in-process node awaits its child here, one future from its
+/// receipt check to the child's exit. The child must have been spawned on
+/// that runtime, as [`drive`]'s must on its own.
+///
+/// # Errors
+///
+/// As [`drive`].
+pub async fn drive_on(
+    mut child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+    ((out, err), beside): ((Sinks, Sinks), Option<Watching<'_>>),
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    let stdin = child.stdin.take();
+    let id = child.id();
+    let driving = async move {
+        if let (Some(pipe), Some(feed)) = (stdin, feed) {
+            compio::runtime::spawn(write_feed(pipe, feed)).detach();
+        }
+        let reading = [
+            child
+                .stdout
+                .take()
+                .map(|pipe| compio::runtime::spawn(collect(pipe, out))),
+            child
+                .stderr
+                .take()
+                .map(|pipe| compio::runtime::spawn(collect(pipe, err))),
+        ];
+        let mut waiting = Box::pin(compio::runtime::spawn(child.wait()));
+        // THE BOUNDED WAIT KEEPS ITS OWN ANSWER: a wait that ended inside the
+        // bound is never polled again.
+        let bounded = match timing.bound {
+            Some(bound) => batten_ambient::clock::within(bound, &mut waiting).await,
+            None => Some(waiting.as_mut().await),
+        };
+        let (ended, timed_out) = if let Some(ended) = bounded {
+            (ended, false)
+        } else {
+            // TERM FIRST where the caller gives the group time to clean up (a
+            // suite's runner ending its cases), then the kill.
+            let termed = if let Some(grace) = timing.term_grace {
+                signal_group(id, Ending::Term);
+                batten_ambient::clock::within(grace, &mut waiting).await
+            } else {
+                None
+            };
+            if let Some(ended) = termed {
+                (ended, true)
+            } else {
+                signal_group(id, Ending::Kill);
+                // REAPED EITHER WAY: a killed child is still waited for, never
+                // left a zombie.
+                (waiting.await, true)
+            }
+        };
+        let status = ended.map_err(|_| std::io::Error::other("the wait panicked"))??;
+        if timing.end_group {
+            signal_group(id, Ending::Kill);
+        }
+        for task in reading.into_iter().flatten() {
+            if let Some(Ok(Err(why))) = batten_ambient::clock::within(timing.drain, task).await {
+                return Err(why);
+            }
+        }
+        Ok((status, timed_out))
+    };
+    beside_until(beside, driving).await
+}
+
+/// A watcher of a child, borrowed for the child's drive: polled beside it on
+/// the same runtime and dropped, unfinished or not, once the drive ends.
+pub type Watching<'w> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'w>>;
+
+/// `main`'s answer, with `beside` polled alongside it until either `beside`
+/// finishes or `main` answers (CLOUD-3135): what watches a child is a future
+/// on the child's runtime, never a thread beside it.
+async fn beside_until<T>(
+    beside: Option<Watching<'_>>,
+    main: impl std::future::Future<Output = T>,
+) -> T {
+    let mut beside = beside;
+    let mut main = std::pin::pin!(main);
+    std::future::poll_fn(move |cx| {
+        if let Some(watching) = beside.as_mut()
+            && std::future::Future::poll(watching.as_mut(), cx).is_ready()
+        {
+            beside = None;
+        }
+        std::future::Future::poll(main.as_mut(), cx)
+    })
+    .await
+}
+
+/// How [`signal_group`] ends a group.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// Ask it to stop.
+    Term,
+    /// Stop it.
+    Kill,
+}
+
+/// Signal the process group `id` leads: the child and every descendant still
+/// in it, so a grandchild holding a pipe goes with it.
+fn signal_group(id: u32, ending: Ending) {
+    #[cfg(unix)]
+    if let Some(pgid) = i32::try_from(id)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        crate::exec::signal_group(
+            pgid,
+            match ending {
+                Ending::Term => rustix::process::Signal::TERM,
+                Ending::Kill => rustix::process::Signal::KILL,
+            },
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        // NO GENTLE ASK OFF UNIX: `taskkill /T` without `/F` sends a close a
+        // console program never receives, so both endings force the tree.
+        let _ = ending;
+        let _ = batten_ambient::process::command(&batten_ambient::process::Program::TaskKill)
+            .args(["/F", "/T", "/PID", &id.to_string()])
+            .status();
+    }
+}
+
+/// Write `feed` to `pipe`, then close it.
+async fn write_feed(mut pipe: compio::process::ChildStdin, feed: Feed) {
+    use compio::io::AsyncWriteExt as _;
+    match feed {
+        Feed::Bytes(bytes) => {
+            let _ = pipe.write_all(bytes).await;
+        }
+        Feed::File(path) => {
+            use compio::io::AsyncReadAt as _;
+            let Ok(file) = compio::fs::File::open(&path).await else {
+                return;
+            };
+            let mut at = 0_u64;
+            loop {
+                let compio::BufResult(read, chunk) =
+                    file.read_at(Vec::with_capacity(8192), at).await;
+                match read {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => {
+                        at += read as u64;
+                        if pipe.write_all(chunk).await.0.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read `pipe` to its end, writing each chunk to every sink as it arrives, so
+/// a read [`drive`]'s grace cuts short has already passed on all it read.
+pub(crate) async fn collect(
+    mut pipe: impl compio::io::AsyncRead,
+    mut sinks: Sinks,
+) -> std::io::Result<()> {
+    loop {
+        let compio::BufResult(read, chunk) = pipe.read(Vec::with_capacity(8192)).await;
+        if read? == 0 {
+            return Ok(());
+        }
+        for sink in &mut sinks {
+            sink.write_all(&chunk)?;
+            sink.flush()?;
+        }
+    }
+}
+
+/// One run's three byte streams, each kept in the order its bytes arrived
+/// and all three in the order they arrived relative to each other: stdin as
+/// batten wrote it, stdout and stderr as the child did.
+///
+/// SEPARATE OR MERGED, PER CONSUMER: one sharing a pipe between stdout and
+/// stderr loses which stream a byte came from, and one capturing each apart
+/// loses their order. A record of chunks keeps both, so [`Interleaved::of`]
+/// gives a stream alone and [`Interleaved::merged`] the terminal's view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interleaved {
+    records: Vec<(Stream, Vec<u8>)>,
+}
+
+impl Interleaved {
+    /// Append `bytes` from `stream`; a chunk continuing the last record's
+    /// stream extends it.
+    pub fn push(&mut self, stream: Stream, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        match self.records.last_mut() {
+            Some((last, kept)) if *last == stream => kept.extend_from_slice(bytes),
+            _ => self.records.push((stream, bytes.to_vec())),
+        }
+    }
+
+    /// Every record, in arrival order.
+    #[must_use]
+    pub fn records(&self) -> &[(Stream, Vec<u8>)] {
+        &self.records
+    }
+
+    /// `stream`'s bytes alone, in order.
+    #[must_use]
+    pub fn of(&self, stream: Stream) -> Vec<u8> {
+        self.records
+            .iter()
+            .filter(|(at, _)| *at == stream)
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+
+    /// stdout and stderr together, in arrival order: what a terminal showed.
+    #[must_use]
+    pub fn merged(&self) -> Vec<u8> {
+        self.records
+            .iter()
+            .filter(|(at, _)| matches!(at, Stream::Stdout | Stream::Stderr))
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+}
+
+/// Read a child's stdout and stderr to their ends as one [`Interleaved`],
+/// handing each complete line to `line` with its stream as it arrives;
+/// `line` answering `true` is told nothing more but the read goes on to the
+/// end, so the child's pipes never fill.
+///
+/// ONE `poll` OVER BOTH, NO THREAD PER STREAM: whichever is readable is read,
+/// so the record's order is the order the bytes became readable.
+///
+/// # Errors
+/// A read or poll that fails other than by interruption.
+#[cfg(unix)]
+pub fn interleave(
+    stdout: std::io::PipeReader,
+    stderr: std::io::PipeReader,
+    mut line: impl FnMut(Stream, &str) -> bool,
+) -> std::io::Result<Interleaved> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut open = [
+        (
+            Stream::Stdout,
+            Some(std::os::fd::OwnedFd::from(stdout)),
+            Vec::new(),
+        ),
+        (
+            Stream::Stderr,
+            Some(std::os::fd::OwnedFd::from(stderr)),
+            Vec::new(),
+        ),
+    ];
+    let mut log = Interleaved::default();
+    let mut done = false;
+    let mut chunk = vec![0_u8; 64 * 1024];
+    while open.iter().any(|(_, fd, _)| fd.is_some()) {
+        let mut fds: Vec<PollFd<'_>> = open
+            .iter()
+            .filter_map(|(_, fd, _)| fd.as_ref().map(|fd| PollFd::new(fd, PollFlags::IN)))
+            .collect();
+        match poll(&mut fds, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
+        // ONLY THE PIPES POLL CALLED READY ARE READ (16 Dec): a blocking read of
+        // a quiet stderr while stdout filled its 64 KiB pipe left the child
+        // blocked writing and this read waiting on it, for good: `generate
+        // schema`'s 530 KB document hung the reader.
+        let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
+        let ready: Vec<bool> = open
+            .iter()
+            .map(|(_, fd, _)| fd.is_some() && ready.next().unwrap_or(false))
+            .collect();
+        drop(fds);
+        for ((stream, fd, pending), ready) in open.iter_mut().zip(ready) {
+            let Some(readable) = fd.as_ref().filter(|_| ready) else {
+                continue;
+            };
+            match rustix::io::read(readable, &mut chunk) {
+                Ok(0) => {
+                    *fd = None;
+                    if !pending.is_empty() && !done {
+                        done = line(*stream, &String::from_utf8_lossy(pending));
+                    }
+                    pending.clear();
+                }
+                Ok(read) => {
+                    let bytes = &chunk[..read];
+                    log.push(*stream, bytes);
+                    pending.extend_from_slice(bytes);
+                    while let Some(end) = pending.iter().position(|&byte| byte == b'\n') {
+                        let said: Vec<u8> = pending.drain(..=end).collect();
+                        if !done {
+                            done = line(*stream, &String::from_utf8_lossy(&said[..end]));
+                        }
+                    }
+                }
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+                Err(errno) => return Err(errno.into()),
+            }
+        }
+    }
+    Ok(log)
+}
+
+/// [`interleave`] where there is no `poll` over pipes: stderr is read on the
+/// ambient door's helper thread beside stdout here, so each stream keeps its
+/// own order and the record holds stdout before stderr.
+///
+/// # Errors
+/// A read that fails.
+#[cfg(not(unix))]
+pub fn interleave(
+    stdout: std::io::PipeReader,
+    stderr: std::io::PipeReader,
+    mut line: impl FnMut(Stream, &str) -> bool,
+) -> std::io::Result<Interleaved> {
+    use std::io::Read as _;
+    let read = |mut pipe: std::io::PipeReader| {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    let (err, out) = batten_ambient::thread::both(move || read(stderr), || read(stdout));
+    let mut log = Interleaved::default();
+    let mut done = false;
+    for (stream, bytes) in [(Stream::Stdout, out?), (Stream::Stderr, err?)] {
+        log.push(stream, &bytes);
+        for said in String::from_utf8_lossy(&bytes).lines() {
+            if !done {
+                done = line(stream, said);
+            }
+        }
+    }
+    Ok(log)
+}
+
 #[cfg(test)]
 mod exceeds_tests {
+    /// Fails by: a stream's bytes merged into another's view, or the
+    /// interleaving reordered, or adjacent chunks of one stream split.
+    #[test]
+    fn three_streams_keep_their_own_order_and_their_interleaving() {
+        let mut log = super::Interleaved::default();
+        log.push(super::Stream::Stdin, b"go\n");
+        log.push(super::Stream::Stdout, b"a");
+        log.push(super::Stream::Stdout, b"b\n");
+        log.push(super::Stream::Stderr, b"e\n");
+        log.push(super::Stream::Stdout, b"c\n");
+        assert_eq!(log.of(super::Stream::Stdout), b"ab\nc\n");
+        assert_eq!(log.of(super::Stream::Stderr), b"e\n");
+        assert_eq!(log.of(super::Stream::Stdin), b"go\n");
+        assert_eq!(log.merged(), b"ab\ne\nc\n");
+        assert_eq!(log.records().len(), 4);
+    }
+
+    #[cfg(test)]
     #[test]
     fn counting_stops_once_the_bound_is_passed() {
         // 64 chunks of text, each counted as 100: the bound is passed on the
@@ -2233,8 +3465,18 @@ pub const DEFAULT_RESPONSE_MAX_RECORDS: u64 = 1024;
 /// # Errors
 ///
 /// Returns an error when the store cannot be read or a record cannot be removed.
-pub fn evict_to_budget(repo_root: &Path, config: Option<&CaptureConfig>) -> Result<usize> {
-    evict_to_budget_in(&captures_dir(repo_root)?, config)
+pub fn evict_to_budget(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    config: Option<&CaptureConfig>,
+) -> Result<usize> {
+    evict_to_budget_in(
+        &cache.clock(),
+        files,
+        &captures_dir(cache, repo_root)?,
+        config,
+    )
 }
 
 /// [`evict_to_budget`] over a store directory named outright — [`store_in`]'s
@@ -2243,8 +3485,13 @@ pub fn evict_to_budget(repo_root: &Path, config: Option<&CaptureConfig>) -> Resu
 /// # Errors
 ///
 /// As [`evict_to_budget`].
-pub fn evict_to_budget_in(dir: &Path, config: Option<&CaptureConfig>) -> Result<usize> {
-    evict_to_budget_in_keeping(dir, config, None)
+pub fn evict_to_budget_in(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    config: Option<&CaptureConfig>,
+) -> Result<usize> {
+    evict_to_budget_in_keeping(clock, files, dir, config, None)
 }
 
 /// [`evict_to_budget_in`], never evicting `keep`: the digest the calling call
@@ -2253,11 +3500,9 @@ pub fn evict_to_budget_in(dir: &Path, config: Option<&CaptureConfig>) -> Result<
 /// # Errors
 ///
 /// As [`evict_to_budget`].
-//MUTANT kept-digest-evicted|s@^        if keep == Some(record.digest.as_str()) {$@        if false {@|the_digest_a_call_just_stored_survives_its_own_eviction
-//MUTANT unrecorded-evicted-last|s@^    let candidates = unrecorded.into_iter().chain(recorded).chain(in_flight);$@    let candidates = recorded.into_iter().chain(unrecorded).chain(in_flight);@|an_unrecorded_capture_is_evicted_before_a_tracker_read
-//MUTANT in-flight-evicted-first|s@^    let candidates = unrecorded.into_iter().chain(recorded).chain(in_flight);$@    let candidates = unrecorded.into_iter().chain(in_flight).chain(recorded);@|a_capture_still_being_recorded_is_not_evicted_as_an_orphan
-//MUTANT reread-ranked-by-first-row|s@^            latest.insert(found.digest.as_str(), (at, is_builtin_result(row)));$@            latest.entry(found.digest.as_str()).or_insert((at, is_builtin_result(row)));@|a_response_read_again_is_as_new_as_its_latest_call
 pub(crate) fn evict_to_budget_in_keeping(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
     dir: &Path,
     config: Option<&CaptureConfig>,
     keep: Option<&str>,
@@ -2270,8 +3515,8 @@ pub(crate) fn evict_to_budget_in_keeping(
         .unwrap_or(DEFAULT_RESPONSE_MAX_RECORDS);
     // FIRST, because the blob budget below can be satisfied while the log is
     // not: see `bound_calls`. This is the only trim, and it is unconditional.
-    bound_calls(dir, max_records)?;
-    let held: Vec<Capture> = list_in(dir)?
+    bound_calls(clock, files, dir, max_records)?;
+    let held: Vec<Capture> = list_in(files, dir)?
         .into_iter()
         .filter(|record| {
             record.stream == Stream::Response.as_str() || record.stream == Stream::Advisory.as_str()
@@ -2291,7 +3536,7 @@ pub(crate) fn evict_to_budget_in_keeping(
     // responses first. Append order is the only cross-session order the log
     // actually carries. A digest named by no row cannot be ordered at all, and
     // nothing can select it, so it goes before every ordered one (CLOUD-2397).
-    let ordered = read_calls(&dir.join("calls"));
+    let ordered = read_calls(files, &dir.join("calls"));
     // A digest-keyed lookup and a taken-set, rather than a scan inside a scan.
     // The row count is not bounded by the record count — one row per call, many
     // calls per record — so the nested form is quadratic in the log's length, on
@@ -2336,13 +3581,14 @@ pub(crate) fn evict_to_budget_in_keeping(
     // blob and then appends its row, so a concurrent call's eviction between the
     // two sees a record no row names yet. Taking that first deleted another
     // hook's capture mid-write; a young one keeps the old place, last.
-    let now = std::time::SystemTime::now();
+    let now = clock.wall();
     let (unrecorded, in_flight): (Vec<Capture>, Vec<Capture>) = held
         .iter()
         .filter(|record| !taken.contains(record.digest.as_str()))
         .cloned()
         .partition(|record| {
             older_than(
+                files,
                 &dir.join(format!("{}-{}", record.stream, record.digest)),
                 UNRECORDED_GRACE,
                 now,
@@ -2358,10 +3604,10 @@ pub(crate) fn evict_to_budget_in_keeping(
             continue;
         }
         let path = dir.join(format!("{}-{}", record.stream, record.digest));
-        if std::fs::remove_file(&path).is_ok() {
+        if files.remove_file(&path).is_ok() {
             // A view is derived from its capture and outlives it never
             // (CLOUD-2207): absent is fine, it was only written for JSON.
-            let _ = std::fs::remove_file(view_path_in(dir, &record.digest));
+            let _ = files.remove_file(&view_path_in(dir, &record.digest));
             total = total.saturating_sub(record.bytes);
             count = count.saturating_sub(1);
             removed += 1;
@@ -2372,8 +3618,6 @@ pub(crate) fn evict_to_budget_in_keeping(
 
 /// Whether `row` records a built-in tool's result taken at `PostToolUse` — the
 /// volume CLOUD-2223 added, and the first a bounded store gives up.
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT builtin-results-not-first|s@^    row.source == POST_TOOL_MEMBER \&\& !row.tool.starts_with("mcp__")$@    false@|a_built_in_result_is_evicted_before_a_tracker_read
 fn is_builtin_result(row: &CallRow) -> bool {
     row.source == POST_TOOL_MEMBER && !row.tool.starts_with("mcp__")
 }
@@ -2389,10 +3633,16 @@ pub const UNRECORDED_GRACE: std::time::Duration = std::time::Duration::from_mins
 /// Whether `path` was last modified more than `age` before `now`. A file whose
 /// time cannot be read is not old: the caller's default is to keep it. `now`
 /// is the caller's, as `receipt`'s twin takes it, so the bound is a case.
-fn older_than(path: &Path, age: std::time::Duration, now: std::time::SystemTime) -> bool {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
+fn older_than(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    age: std::time::Duration,
+    now: std::time::SystemTime,
+) -> bool {
+    // The file's modification time, as the run's filesystem records it: the
+    // age a writer can give a record, which its change time never keeps.
+    files
+        .modified(path)
         .and_then(|modified| now.duration_since(modified).ok())
         .is_some_and(|elapsed| elapsed > age)
 }
@@ -2437,14 +3687,21 @@ pub const RAW_ESCAPE: &str = "raw-escape";
 /// # Errors
 ///
 /// As [`record_call`] — the caller is expected to report rather than raise.
-pub fn record_escape(repo_root: &Path, handle: &Handle, selected: usize) -> Result<()> {
+pub fn record_escape(
+    cache: &crate::run_cache::ParseCache,
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    handle: &Handle,
+    selected: usize,
+) -> Result<()> {
     record_call(
+        cache,
+        files,
         repo_root,
         &CallRow {
             order: 0,
-            session: crate::session::declared()
-                .map(|declared| declared.key)
-                .unwrap_or_default(),
+            session: crate::session::declared(env).map_or_default(|declared| declared.key),
             source: RAW_ESCAPE.to_owned(),
             host: "batten".to_owned(),
             // The SELECTION is what was spent, and it is a count rather than a
@@ -2486,8 +3743,13 @@ const CALL_LOCK_BACKOFF: std::time::Duration = std::time::Duration::from_millis(
 /// Returns an error when the state root cannot be resolved or the log cannot be
 /// appended to. The mediated caller does not propagate it: on that surface a
 /// storage failure is recorded and reported, never raised.
-pub fn record_call(repo_root: &Path, row: &CallRow) -> Result<()> {
-    record_call_in(&captures_dir(repo_root)?, row)
+pub fn record_call(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    row: &CallRow,
+) -> Result<()> {
+    record_call_in(&cache.clock(), files, &captures_dir(cache, repo_root)?, row)
 }
 
 /// [`record_call`] at a chosen [`crate::durable::Persist`] tier (CLOUD-2315):
@@ -2497,11 +3759,19 @@ pub fn record_call(repo_root: &Path, row: &CallRow) -> Result<()> {
 ///
 /// As [`record_call`].
 pub fn record_call_as(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
     repo_root: &Path,
     row: &CallRow,
     persist: crate::durable::Persist,
 ) -> Result<()> {
-    record_call_in_as(&captures_dir(repo_root)?, row, persist)
+    record_call_in_as(
+        &cache.clock(),
+        files,
+        &captures_dir(cache, repo_root)?,
+        row,
+        persist,
+    )
 }
 
 /// [`record_call`] into a store directory named outright — [`store_in`]'s seam.
@@ -2509,28 +3779,54 @@ pub fn record_call_as(
 /// # Errors
 ///
 /// As [`record_call`].
-pub fn record_call_in(dir: &Path, row: &CallRow) -> Result<()> {
-    record_call_in_as(dir, row, crate::durable::Persist::Synced)
+pub fn record_call_in(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    row: &CallRow,
+) -> Result<()> {
+    record_call_in_as(clock, files, dir, row, crate::durable::Persist::Synced)
 }
 
-fn record_call_in_as(dir: &Path, row: &CallRow, persist: crate::durable::Persist) -> Result<()> {
+fn record_call_in_as(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    row: &CallRow,
+    persist: crate::durable::Persist,
+) -> Result<()> {
     let dir = dir.to_path_buf();
-    create_store_dir(&dir)?;
+    create_store_dir(files, &dir)?;
     let path = dir.join("calls");
-    let Some(lock) = take_call_lock(&dir)? else {
+    let Some(lock) = take_call_lock(clock, files, &dir)? else {
         anyhow::bail!(
             "the call log lock in {} stayed held; the row was not recorded",
             dir.display()
         );
     };
-    let order = next_order(&path, &row.session);
+    let order = next_order(files, &path, &row.session);
     let mut minted = row.clone();
     minted.order = order;
-    let line = serde_json::to_string(&minted).context("render a call row")?;
-    let appended = crate::durable::append_with_mode_as(&path, &line, STORE_FILE_MODE, persist);
+    let line = batten_facts::json::to_string(&minted).context("render a call row")?;
+    let appended = append_private(files, &path, &line, persist);
     drop(lock);
     appended.with_context(|| format!("append to the call log {}", path.display()))?;
     Ok(())
+}
+
+/// Append `line` to the log at `path`, the log kept to its owner from its
+/// first byte: a log not yet there is claimed empty and restricted before the
+/// row lands (CLOUD-918), so it is never readable by group or others.
+fn append_private(
+    files: &dyn crate::fsio::files::Files,
+    path: &Path,
+    line: &str,
+    persist: crate::durable::Persist,
+) -> std::io::Result<()> {
+    if files.create_exclusive_as(path, b"", crate::durable::Persist::Atomic)? {
+        files.restrict(path)?;
+    }
+    files.append_whole_lines_as(path, line, persist)
 }
 
 /// The call log's exclusive lock, or `None` when the bound was exhausted.
@@ -2552,32 +3848,19 @@ fn record_call_in_as(dir: &Path, row: &CallRow, persist: crate::durable::Persist
 ///
 /// Returns an error when the lock file cannot be opened, or when the lock call
 /// itself fails for a reason other than contention.
-fn take_call_lock(dir: &Path) -> Result<Option<std::fs::File>> {
+fn take_call_lock(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+) -> Result<Option<crate::fsio::files::Held>> {
     let lock_path = dir.join("calls.lock");
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .with_context(|| format!("open the call log lock {}", lock_path.display()))?;
     for _ in 0..CALL_LOCK_ATTEMPTS {
-        match fs4::FileExt::try_lock(&lock) {
-            Ok(()) => return Ok(Some(lock)),
-            Err(fs4::TryLockError::WouldBlock) => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the backoff between `try_lock` attempts, bounded by \
-                              `CALL_LOCK_ATTEMPTS`: the loop exits on the lock being taken or on \
-                              that count being exhausted, which is the `None` this returns — an \
-                              unbounded wait here would let a stuck holder block a mediated call \
-                              (CLOUD-1177)"
-                )]
-                std::thread::sleep(CALL_LOCK_BACKOFF);
-            }
-            Err(fs4::TryLockError::Error(err)) => {
-                return Err(anyhow::Error::from(err))
-                    .with_context(|| format!("take the call log lock {}", lock_path.display()));
-            }
+        match files
+            .try_lock(&lock_path)
+            .with_context(|| format!("take the call log lock {}", lock_path.display()))?
+        {
+            Some(held) => return Ok(Some(held)),
+            None => clock.hold(CALL_LOCK_BACKOFF, None),
         }
     }
     Ok(None)
@@ -2609,17 +3892,22 @@ const MIN_CALL_ROW_BYTES: u64 = 64;
 /// # Errors
 ///
 /// Returns an error when the log cannot be read, rewritten, or published.
-fn bound_calls(dir: &Path, max_records: u64) -> Result<()> {
+fn bound_calls(
+    clock: &batten_ambient::clock::Clock,
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    max_records: u64,
+) -> Result<()> {
     let allowed = max_records.saturating_mul(4);
     let path = dir.join("calls");
-    let Ok(metadata) = std::fs::metadata(&path) else {
+    let Ok(metadata) = files.meta(&path) else {
         // No log is not a failure to read one: nothing has been recorded yet.
         return Ok(());
     };
-    if metadata.len() <= allowed.saturating_mul(MIN_CALL_ROW_BYTES) {
+    if metadata.len <= allowed.saturating_mul(MIN_CALL_ROW_BYTES) {
         return Ok(());
     }
-    let Some(lock) = take_call_lock(dir)? else {
+    let Some(lock) = take_call_lock(clock, files, dir)? else {
         // An untrimmed log is not a failure — the next call tries again, and the
         // holder that refused this lock is itself a writer. Failing here would
         // turn contention into a reported storage error.
@@ -2629,8 +3917,8 @@ fn bound_calls(dir: &Path, max_records: u64) -> Result<()> {
     // `trim_calls` keeps a SUFFIX, so a session-lexicographic order would keep
     // the alphabetically-last session's rows and drop everything recent from
     // every other one.
-    let ordered = read_calls(&dir.join("calls"));
-    let trimmed = trim_calls(dir, &ordered, max_records);
+    let ordered = read_calls(files, &dir.join("calls"));
+    let trimmed = trim_calls(files, dir, &ordered, max_records);
     drop(lock);
     trimmed
 }
@@ -2646,7 +3934,12 @@ fn bound_calls(dir: &Path, max_records: u64) -> Result<()> {
 /// A generous multiple of the record bound, not the bound itself: an ABSENCE row
 /// names no record, and those are exactly the rows a reader most wants to keep —
 /// "no record" must not come to mean "no calls".
-fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
+fn trim_calls(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    ordered: &[CallRow],
+    max_records: u64,
+) -> Result<()> {
     let allowed = usize::try_from(max_records.saturating_mul(4)).unwrap_or(usize::MAX);
     if ordered.len() <= allowed {
         return Ok(());
@@ -2679,15 +3972,20 @@ fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
         .filter_map(|(row, gone)| (!gone).then_some(row));
     let mut rendered = String::new();
     for row in keep {
-        let line = serde_json::to_string(row).context("render a call row")?;
+        let line = batten_facts::json::to_string(row).context("render a call row")?;
         rendered.push_str(&line);
         rendered.push('\n');
     }
     let path = dir.join("calls");
     let staging = dir.join("calls.trim");
-    crate::durable::replace(&staging, rendered)
+    // Staged as a new file, so it is restricted before it replaces the log:
+    // the trimmed log keeps the owner-only mode the log was created with.
+    files
+        .replace(&staging, rendered.as_bytes())
+        .and_then(|()| files.restrict(&staging))
         .with_context(|| format!("stage the trimmed call log {}", staging.display()))?;
-    std::fs::rename(&staging, &path)
+    files
+        .rename(&staging, &path)
         .with_context(|| format!("publish the trimmed call log {}", path.display()))?;
     Ok(())
 }
@@ -2707,18 +4005,17 @@ fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
 /// common case — a session appending to its own recent rows — is the last line.
 /// A session with no rows yet walks the log once and answers zero; the bound on
 /// THAT is the log trimming in [`evict_to_budget_in`].
-fn next_order(path: &Path, session: &str) -> u64 {
-    let Ok(text) = std::fs::read_to_string(path) else {
+fn next_order(files: &dyn crate::fsio::files::Files, path: &Path, session: &str) -> u64 {
+    let Ok(text) = files.open(path).map(crate::fsio::stream::lines_of) else {
         return 0;
     };
-    for line in text.lines().rev() {
-        if let Ok(row) = serde_json::from_str::<CallRow>(line)
-            && row.session == session
-        {
-            return row.order.saturating_add(1);
-        }
-    }
-    0
+    // STREAMED FORWARD, THE LAST MATCH KEPT (S1): the same answer as the
+    // reverse scan, in one chunk of memory instead of the whole log.
+    text.map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<CallRow>(&line).ok())
+        .filter(|row| row.session == session)
+        .last()
+        .map_or(0, |row| row.order.saturating_add(1))
 }
 
 /// Read the log, skipping any line that does not parse.
@@ -2726,12 +4023,12 @@ fn next_order(path: &Path, session: &str) -> u64 {
 /// A torn or hand-edited line is skipped rather than reported, for [`list`]'s
 /// reason: a row nothing wrote is not evidence about a call, and inventing one
 /// from it would be a fabricated provenance record.
-fn read_calls(path: &Path) -> Vec<CallRow> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+fn read_calls(files: &dyn crate::fsio::files::Files, path: &Path) -> Vec<CallRow> {
+    let Ok(text) = files.open(path).map(crate::fsio::stream::lines_of) else {
         return Vec::new();
     };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<CallRow>(line).ok())
+    text.map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<CallRow>(&line).ok())
         .collect()
 }
 
@@ -2744,8 +4041,12 @@ fn read_calls(path: &Path) -> Vec<CallRow> {
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn calls(repo_root: &Path) -> Result<Vec<CallRow>> {
-    calls_in(&captures_dir(repo_root)?)
+pub fn calls(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<Vec<CallRow>> {
+    calls_in(files, &captures_dir(cache, repo_root)?)
 }
 
 /// [`calls`] over a store directory named outright — [`store_in`]'s seam.
@@ -2753,8 +4054,8 @@ pub fn calls(repo_root: &Path) -> Result<Vec<CallRow>> {
 /// # Errors
 ///
 /// As [`calls`].
-pub fn calls_in(dir: &Path) -> Result<Vec<CallRow>> {
-    let mut rows = read_calls(&dir.join("calls"));
+pub fn calls_in(files: &dyn crate::fsio::files::Files, dir: &Path) -> Result<Vec<CallRow>> {
+    let mut rows = read_calls(files, &dir.join("calls"));
     rows.sort_by(|left, right| {
         left.session
             .cmp(&right.session)
@@ -2776,7 +4077,7 @@ pub fn calls_in(dir: &Path) -> Result<Vec<CallRow>> {
 /// What a caller is looking for: a tool's response carrying a key at a path.
 #[derive(Debug, Clone)]
 pub struct Selector<'a> {
-    /// Tool selectors, matched by [`crate::rules::selects_tool_name`] so a row
+    /// Tool selectors, matched by [`crate::facts::selects_tool_name`] so a row
     /// naming `get_issue` matches `mcp__<server>__get_issue` whatever label the
     /// host has rotated the server under (CLOUD-178).
     ///
@@ -2827,8 +4128,13 @@ fn token_is_complete(token: &str) -> bool {
 ///
 /// Returns an error when the state root cannot be resolved, or when the store
 /// exists and cannot be read.
-pub fn find(repo_root: &Path, selector: &Selector<'_>) -> Result<Option<Resolved>> {
-    find_in(&captures_dir(repo_root)?, selector)
+pub fn find(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    selector: &Selector<'_>,
+) -> Result<Option<Resolved>> {
+    find_in(files, &captures_dir(cache, repo_root)?, selector)
 }
 
 /// [`find`] over a store directory named outright — [`store_in`]'s seam.
@@ -2846,8 +4152,12 @@ pub fn find(repo_root: &Path, selector: &Selector<'_>) -> Result<Option<Resolved
 /// # Errors
 ///
 /// As [`find`].
-pub fn find_in(dir: &Path, selector: &Selector<'_>) -> Result<Option<Resolved>> {
-    Ok(find_in_filtered(dir, selector, true))
+pub fn find_in(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    selector: &Selector<'_>,
+) -> Result<Option<Resolved>> {
+    Ok(find_in_filtered(files, dir, selector, true))
 }
 
 /// [`find`] with the TOOL filter dropped: the key and its path select alone.
@@ -2862,8 +4172,18 @@ pub fn find_in(dir: &Path, selector: &Selector<'_>) -> Result<Option<Resolved>> 
 /// # Errors
 ///
 /// As [`find`].
-pub fn find_any_tool(repo_root: &Path, selector: &Selector<'_>) -> Result<Option<Resolved>> {
-    Ok(find_in_filtered(&captures_dir(repo_root)?, selector, false))
+pub fn find_any_tool(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+    selector: &Selector<'_>,
+) -> Result<Option<Resolved>> {
+    Ok(find_in_filtered(
+        files,
+        &captures_dir(cache, repo_root)?,
+        selector,
+        false,
+    ))
 }
 
 /// The one walk both entry points share, so the ordering has a single authority.
@@ -2872,8 +4192,13 @@ pub fn find_any_tool(repo_root: &Path, selector: &Selector<'_>) -> Result<Option
 /// and a row whose blob has been pruned is skipped. Both are ordinary states of
 /// a store rather than a failure to look, so there is no error to report and the
 /// wrappers above supply the `Ok` their published signatures promise.
-fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Option<Resolved> {
-    for row in read_calls(&dir.join("calls")).iter().rev() {
+fn find_in_filtered(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    selector: &Selector<'_>,
+    by_tool: bool,
+) -> Option<Resolved> {
+    for row in read_calls(files, &dir.join("calls")).iter().rev() {
         let Some(digest) = row.digest.as_deref() else {
             continue;
         };
@@ -2884,7 +4209,7 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
             && !selector
                 .tools
                 .iter()
-                .any(|tool| crate::rules::selects_tool_name(tool, &row.tool))
+                .any(|tool| crate::facts::selects_tool_name(tool, &row.tool))
         {
             continue;
         }
@@ -2892,10 +4217,13 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
         // log outlives an evicted capture by design, so a missing file is an
         // ordinary state of the store and not a failure to look.
         let path = dir.join(format!("{}-{digest}", Stream::Response.as_str()));
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = files
+            .open(&path)
+            .and_then(crate::fsio::stream::whole_bytes_of)
+        else {
             continue;
         };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        let Ok(value) = batten_facts::json::from_slice::<batten_facts::json::Value>(&bytes) else {
             continue;
         };
         if crate::mint::scalar(&value, selector.key_at).as_deref() != Some(selector.key) {
@@ -2927,12 +4255,17 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
 ///
 /// Returns an error when the state root cannot be resolved or a record cannot be
 /// removed. A store that does not exist removes nothing and is not an error.
-pub fn prune(repo_root: &Path) -> Result<usize> {
-    let dir = captures_dir(repo_root)?;
+pub fn prune(
+    cache: &crate::run_cache::ParseCache,
+    files: &dyn crate::fsio::files::Files,
+    repo_root: &Path,
+) -> Result<usize> {
+    let dir = captures_dir(cache, repo_root)?;
     let mut removed = 0;
-    for capture in list(repo_root)? {
+    for capture in list(cache, files, repo_root)? {
         let path = dir.join(format!("{}-{}", capture.stream, capture.digest));
-        std::fs::remove_file(&path)
+        files
+            .remove_file(&path)
             .with_context(|| format!("remove the capture {}", path.display()))?;
         removed += 1;
     }
@@ -2943,6 +4276,107 @@ pub fn prune(repo_root: &Path) -> Result<usize> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::fsio::files::Files as _;
+
+    /// A CHILD REBUILT ON THE RUNTIME KEEPS ITS RUN'S ENVIRONMENT (CLOUD-2904
+    /// AU30): the rebuilt command carries exactly what the run's door stated,
+    /// so two runs' children never share a name. Read off the builder, so
+    /// nothing runs.
+    ///
+    /// Fails by: `on_runtime` dropping the command's own names, or adding one
+    /// the run did not state.
+    #[test]
+    fn a_rebuilt_child_keeps_its_runs_environment_and_no_other() {
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("BATTEN_REBUILT_RUN", "run");
+        let envs = {
+            let command = batten_ambient::process::declared_in(&run, "true");
+            on_runtime(&command)
+                .get_envs()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        assert_eq!(envs["BATTEN_REBUILT_RUN"].as_deref(), Some("run"));
+        assert!(
+            !envs
+                .iter()
+                .any(|(name, value)| name != "BATTEN_REBUILT_RUN" && value.is_some()),
+            "a name the run never stated reached its child: {envs:?}"
+        );
+    }
+
+    /// A STREAM PAST ITS PIPE'S CAPACITY BESIDE A QUIET ONE drains to the end:
+    /// the writer holds the quiet pipe open until the loud one is written, as
+    /// a child writing a 530 KB document holds its stderr.
+    ///
+    /// Fails by: `interleave` reading a pipe `poll` did not call ready, which
+    /// blocks on the quiet pipe while the writer blocks on the full one.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_pipe_beside_a_quiet_one_drains_to_the_end() {
+        use std::io::Write as _;
+        const LOUD: usize = 256 * 1024;
+        let (out, mut out_writer) = std::io::pipe().expect("a pipe");
+        let (err, err_writer) = std::io::pipe().expect("a pipe");
+        let (wrote, log) = batten_ambient::thread::both(
+            move || {
+                let wrote = out_writer.write_all(&vec![b'x'; LOUD]);
+                drop(out_writer);
+                drop(err_writer);
+                wrote
+            },
+            || interleave(out, err, |_, _| false),
+        );
+        wrote.expect("the loud stream is written");
+        assert_eq!(log.expect("drained").of(Stream::Stdout).len(), LOUD);
+    }
+
+    #[cfg(test)]
+    /// Fails by: a leaf per array element named, a third key kept, or a range,
+    /// byte or token count taken from one leaf instead of summed.
+    #[test]
+    fn a_pointer_names_each_address_once_however_many_leaves_it_holds() {
+        let field = |pointer: &str, from, to| ViewField {
+            pointer: pointer.to_owned(),
+            from,
+            to,
+            bytes: 10,
+            tokens: 2,
+        };
+        let index = [
+            field("/diff/files/0/hunks/0/lines/0", 2, 2),
+            field("/diff/files/0/hunks/0/lines/1", 4, 4),
+            field("/diff/files/1/path", 6, 6),
+            field("/file/content/text", 8, 9),
+            field("/0/stdout", 11, 11),
+            field("/1/stdout", 13, 13),
+        ];
+        let named: Vec<(String, usize, usize, usize, u64)> = coalesced(&index)
+            .into_iter()
+            .map(|f| (f.pointer, f.from, f.to, f.bytes, f.tokens))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (String::from("/diff/files"), 2, 6, 30, 6),
+                // A lone leaf under its address keeps its own pointer.
+                (String::from("/file/content/text"), 8, 9, 10, 2),
+                // A leading index is part of the address.
+                (String::from("/0/stdout"), 11, 11, 10, 2),
+                (String::from("/1/stdout"), 13, 13, 10, 2),
+            ]
+        );
+        // AND AN MCP ANSWER'S FIELDS are named, never cut to the root.
+        let answer = coalesced(&[field("/0/type", 2, 2), field("/0/text", 3, 2004)]);
+        let pointers: Vec<&str> = answer.iter().map(|f| f.pointer.as_str()).collect();
+        assert_eq!(pointers, ["/0/type", "/0/text"]);
+    }
 
     #[test]
     fn every_stream_round_trips_through_its_token() {
@@ -2960,63 +4394,23 @@ mod tests {
         }
     }
 
-    // `#[cfg(unix)]`, because the constants it reads exist only there — an
-    // ungated test does not compile on Windows, which `cross-check` covers.
-    #[cfg(unix)]
-    #[test]
-    fn the_store_mode_is_decided_by_a_constant_rather_than_by_the_umask() {
-        // THE EXTRACTED DECISION, which is what `rules/rust.md` asks for
-        // where the environment cannot produce the failing condition: this sandbox
-        // runs as root, so permission bits never bite and a test that tried to
-        // assert enforcement would assert its own premise. What is checkable is
-        // the value the code decided on, and that it is owner-only.
-        assert_eq!(STORE_DIR_MODE, 0o700);
-        assert_eq!(STORE_FILE_MODE, 0o600);
-        // Beside `secrets.rs`, whose modes these follow: a capture store that can
-        // hold a tool response is at least as sensitive as a key store.
-        assert_eq!(
-            STORE_DIR_MODE & 0o077,
-            0,
-            "the store is group/other-readable"
-        );
-        assert_eq!(
-            STORE_FILE_MODE & 0o077,
-            0,
-            "a record is group/other-readable"
-        );
-    }
-
-    #[cfg(unix)]
+    /// A store this call creates, and every record stored into it, are
+    /// owner-only; the seam's `restrict` is proven against the disk by its
+    /// contract case, so this case asks the store the call wrote, in memory.
+    ///
+    /// Fails by: the store or a record left at the umask's default.
     #[test]
     fn a_stored_capture_and_its_store_are_created_owner_only() {
-        // The bits we SET, read back off the filesystem — not enforcement, which
-        // root would defeat. This is the half a constant assertion cannot cover:
-        // that the decision actually reaches the two `create` calls.
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("batten-store-mode-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        let store = dir.join("captures");
-        create_store_dir(&store).unwrap();
-        assert_eq!(
-            std::fs::metadata(&store).unwrap().permissions().mode() & 0o777,
-            STORE_DIR_MODE
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::memory::Memory::new();
+        let store = Path::new("/captures");
+        let capture = store_in(&files, store, Stream::Response, b"{\"token\":1}").expect("store");
+        assert!(files.is_private(store).expect("store mode"), "the store");
+        let record = store.join(file_name(&capture));
+        assert!(
+            files.is_private(&record).expect("record mode"),
+            "the record"
         );
-        // The record's mode is set at creation rather than chmod'ed after, so the
-        // bytes are never briefly world-readable. Exercised through the same
-        // options the store builds.
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(STORE_FILE_MODE);
-        }
-        let record = store.join("response-deadbeef");
-        drop(options.open(&record).unwrap());
-        assert_eq!(
-            std::fs::metadata(&record).unwrap().permissions().mode() & 0o777,
-            STORE_FILE_MODE
-        );
-        drop(std::fs::remove_dir_all(&dir));
     }
 
     /// An unrecorded capture is an orphan only strictly past its grace, and one
@@ -3025,18 +4419,16 @@ mod tests {
     /// Fails by: the grace read as inclusive.
     #[test]
     fn a_capture_is_older_than_its_grace_only_strictly_past_it() {
-        let dir = crate::scratch::scratch("capture-older");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("capture-older");
         let path = dir.join("capture");
-        std::fs::write(&path, "x").expect("write");
-        let written = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .expect("mtime");
+        memory.write_at(&path, "x").expect("write");
+        let written = memory.modified(&path).expect("mtime");
         let grace = std::time::Duration::from_secs(60);
         let at = |seconds: u64| written + std::time::Duration::from_secs(seconds);
-        assert!(older_than(&path, grace, at(61)));
-        assert!(!older_than(&path, grace, at(60)));
-        assert!(!older_than(&dir.join("absent"), grace, at(600)));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(older_than(&memory, &path, grace, at(61)));
+        assert!(!older_than(&memory, &path, grace, at(60)));
+        assert!(!older_than(&memory, &dir.join("absent"), grace, at(600)));
     }
 
     /// A store directory under this process's own scratch space.
@@ -3044,10 +4436,34 @@ mod tests {
     /// `*_in` rather than the repo-rooted entry points, for `scratch_live`'s
     /// reason: resolving the state root reads the OS data directory, and a unit
     /// test must not write into a developer's.
-    fn scratch_store(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-calls-{}-{name}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        dir
+    /// WHAT IS WRITTEN READS BACK: a capture past every source bound is
+    /// stored, then read whole and copied streamed, both giving exactly its
+    /// bytes, and the copy counts them.
+    ///
+    /// Fails by: a read bounded by a constant (the 1 GiB cap this replaced,
+    /// or the 16 MiB parser bound before it) refusing a capture the store
+    /// accepted, or the streamed copy dropping or repeating a chunk.
+    #[test]
+    fn a_capture_that_was_written_always_reads_back() {
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = scratch_store(&memory, "written-reads");
+        let bytes: Vec<u8> = (0..crate::fsio::stream::LARGE_FILE + 4097)
+            .map(|at| u8::try_from(at % 251).unwrap_or(0))
+            .collect();
+        let capture = store_in(&memory, &dir, Stream::Stdout, &bytes).unwrap();
+        assert!(
+            read_in(&memory, &dir, &capture).unwrap() == bytes,
+            "read whole"
+        );
+        let mut copied = Vec::new();
+        let count = copy_in(&memory, &dir, &capture, &mut copied).unwrap();
+        assert_eq!(count, u64::try_from(bytes.len()).unwrap());
+        assert!(copied == bytes, "copied streamed");
+    }
+
+    fn scratch_store(memory: &batten_fsio::memory::Memory, name: &str) -> PathBuf {
+        // NOT YET MADE, as a first capture finds it, under the collected root.
+        memory.scratch(&format!("calls-{name}")).join("store")
     }
 
     /// A call row with the fields a test does not care about filled in.
@@ -3072,9 +4488,10 @@ mod tests {
         // CLOUD-251's collapse, refused at the record shape: "the tool returned
         // nothing" and "nobody looked" differ in which KEYS EXIST, not in a
         // count, so no reader can conflate them by comparing numbers.
-        let captured = serde_json::to_string(&row("s", Some("beef"), None)).unwrap();
+        let captured = batten_facts::json::to_string(&row("s", Some("beef"), None)).unwrap();
         let absent =
-            serde_json::to_string(&row("s", None, Some("capture-store-unwritable"))).unwrap();
+            batten_facts::json::to_string(&row("s", None, Some("capture-store-unwritable")))
+                .unwrap();
         assert!(captured.contains("\"digest\""));
         assert!(!captured.contains("\"absent\""));
         assert!(absent.contains("\"absent\""));
@@ -3088,7 +4505,7 @@ mod tests {
         // field that describes where bytes came from cannot name a directory.
         let mut carried = row("s", Some("beef"), None);
         carried.class = Some("host-temp".to_owned());
-        let rendered = serde_json::to_string(&carried).unwrap();
+        let rendered = batten_facts::json::to_string(&carried).unwrap();
         assert!(
             !rendered.contains('/'),
             "a row looks like a path: {rendered}"
@@ -3098,15 +4515,28 @@ mod tests {
 
     #[test]
     fn a_call_order_is_monotone_within_a_session_and_scoped_to_it() {
+        let memory = batten_fsio::memory::Memory::new();
         // Minted from the count of rows already recorded for THIS session, under
         // the lock the append takes — never from a clock, which is what keeps two
         // runs over an unchanged log in agreement (§6).
-        let root = scratch_store("call-order");
+        let root = scratch_store(&memory, "call-order");
         for _ in 0..3 {
-            record_call_in(&root, &row("alpha", Some("aa"), None)).unwrap();
+            record_call_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                &row("alpha", Some("aa"), None),
+            )
+            .unwrap();
         }
-        record_call_in(&root, &row("beta", Some("bb"), None)).unwrap();
-        let recorded = calls_in(&root).unwrap();
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &row("beta", Some("bb"), None),
+        )
+        .unwrap();
+        let recorded = calls_in(&memory, &root).unwrap();
         let alpha: Vec<u64> = recorded
             .iter()
             .filter(|held| held.session == "alpha")
@@ -3125,22 +4555,35 @@ mod tests {
 
     #[test]
     fn identical_bytes_are_one_blob_and_two_rows() {
+        let memory = batten_fsio::memory::Memory::new();
         // The two identities, as the property that makes provenance worth having.
         // Dedup collapses content and must not collapse invocations.
-        let root = scratch_store("two-identities");
-        let first = store_in(&root, Stream::Response, b"same").unwrap();
-        let second = store_in(&root, Stream::Response, b"same").unwrap();
+        let root = scratch_store(&memory, "two-identities");
+        let first = store_in(&memory, &root, Stream::Response, b"same").unwrap();
+        let second = store_in(&memory, &root, Stream::Response, b"same").unwrap();
         assert_eq!(first.digest, second.digest);
-        record_call_in(&root, &row("s", Some(&first.digest), None)).unwrap();
-        record_call_in(&root, &row("s", Some(&second.digest), None)).unwrap();
-        let blobs: Vec<Capture> = list_in(&root)
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &row("s", Some(&first.digest), None),
+        )
+        .unwrap();
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &row("s", Some(&second.digest), None),
+        )
+        .unwrap();
+        let blobs: Vec<Capture> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
             .collect();
         assert_eq!(blobs.len(), 1, "identical bytes became two records");
         assert_eq!(
-            calls_in(&root).unwrap().len(),
+            calls_in(&memory, &root).unwrap().len(),
             2,
             "two calls became one row"
         );
@@ -3148,24 +4591,41 @@ mod tests {
 
     #[test]
     fn the_call_view_is_byte_stable_across_runs() {
+        let memory = batten_fsio::memory::Memory::new();
         // §6. Reading twice over an unchanged log must agree, which is what
         // forbids an mtime ordering and forbids rendering `seen_at`.
-        let root = scratch_store("call-stable");
+        let root = scratch_store(&memory, "call-stable");
         let mut stamped = row("s", Some("cc"), None);
         stamped.seen_at = Some("2026-08-23T00:00:00Z".to_owned());
-        record_call_in(&root, &stamped).unwrap();
-        record_call_in(&root, &row("s", Some("dd"), None)).unwrap();
-        assert_eq!(calls_in(&root).unwrap(), calls_in(&root).unwrap());
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &stamped,
+        )
+        .unwrap();
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &row("s", Some("dd"), None),
+        )
+        .unwrap();
+        assert_eq!(
+            calls_in(&memory, &root).unwrap(),
+            calls_in(&memory, &root).unwrap()
+        );
     }
 
     #[test]
     fn an_exec_capture_is_unbounded_because_todays_behaviour_is_unchanged() {
+        let memory = batten_fsio::memory::Memory::new();
         // The bound is for RESPONSES, whose growth law is per call. `exec`
         // captures grow per DISTINCT output and `prune` is their whole lifecycle,
         // so a bound computed for the other denominator must not reach them.
-        let root = scratch_store("exec-unbounded");
+        let root = scratch_store(&memory, "exec-unbounded");
         for index in 0..4_u8 {
-            store_in(&root, Stream::Stdout, &[index]).unwrap();
+            store_in(&memory, &root, Stream::Stdout, &[index]).unwrap();
         }
         let tight = CaptureConfig {
             inline_max_bytes: None,
@@ -3173,9 +4633,18 @@ mod tests {
             max_bytes: Some(1),
             max_records: Some(1),
         };
-        assert_eq!(evict_to_budget_in(&root, Some(&tight)).unwrap(), 0);
         assert_eq!(
-            list_in(&root).unwrap().len(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&tight)
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            list_in(&memory, &root).unwrap().len(),
             4,
             "an exec capture was evicted"
         );
@@ -3183,15 +4652,22 @@ mod tests {
 
     #[test]
     fn eviction_takes_the_oldest_recorded_call_rather_than_the_newest() {
+        let memory = batten_fsio::memory::Memory::new();
         // The call log's order is the authority on "oldest", never an mtime. An
         // inverted walk here would drop the capture a caller most likely still
         // wants, which is why the direction is pinned rather than assumed.
-        let root = scratch_store("evict-oldest");
-        let old = store_in(&root, Stream::Response, b"oldest").unwrap();
-        let mid = store_in(&root, Stream::Response, b"middle").unwrap();
-        let new = store_in(&root, Stream::Response, b"newest").unwrap();
+        let root = scratch_store(&memory, "evict-oldest");
+        let old = store_in(&memory, &root, Stream::Response, b"oldest").unwrap();
+        let mid = store_in(&memory, &root, Stream::Response, b"middle").unwrap();
+        let new = store_in(&memory, &root, Stream::Response, b"newest").unwrap();
         for digest in [&old.digest, &mid.digest, &new.digest] {
-            record_call_in(&root, &row("s", Some(digest), None)).unwrap();
+            record_call_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                &row("s", Some(digest), None),
+            )
+            .unwrap();
         }
         let two = CaptureConfig {
             inline_max_bytes: None,
@@ -3199,8 +4675,17 @@ mod tests {
             max_bytes: None,
             max_records: Some(2),
         };
-        assert_eq!(evict_to_budget_in(&root, Some(&two)).unwrap(), 1);
-        let left: Vec<String> = list_in(&root)
+        assert_eq!(
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&two)
+            )
+            .unwrap(),
+            1
+        );
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -3212,14 +4697,21 @@ mod tests {
 
     #[test]
     fn a_response_read_again_is_as_new_as_its_latest_call() {
+        let memory = batten_fsio::memory::Memory::new();
         // Content-addressed: the second read of an unchanged row stores the same
         // digest and appends a second row. Ranked by its first row it was the
         // oldest and was evicted the moment it was pointed at.
-        let root = scratch_store("evict-reread");
-        let reread = store_in(&root, Stream::Response, b"the same row").unwrap();
-        let other = store_in(&root, Stream::Response, b"another row").unwrap();
+        let root = scratch_store(&memory, "evict-reread");
+        let reread = store_in(&memory, &root, Stream::Response, b"the same row").unwrap();
+        let other = store_in(&memory, &root, Stream::Response, b"another row").unwrap();
         for digest in [&reread.digest, &other.digest, &reread.digest] {
-            record_call_in(&root, &row("s", Some(digest), None)).unwrap();
+            record_call_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                &row("s", Some(digest), None),
+            )
+            .unwrap();
         }
         let one = CaptureConfig {
             inline_max_bytes: None,
@@ -3227,8 +4719,17 @@ mod tests {
             max_bytes: None,
             max_records: Some(1),
         };
-        assert_eq!(evict_to_budget_in(&root, Some(&one)).unwrap(), 1);
-        let left: Vec<String> = list_in(&root)
+        assert_eq!(
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&one)
+            )
+            .unwrap(),
+            1
+        );
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -3243,6 +4744,7 @@ mod tests {
 
     #[test]
     fn an_absent_capture_table_means_the_engine_default_rather_than_unbounded() {
+        let memory = batten_fsio::memory::Memory::new();
         // Absent is the DEFAULT, not "no bound": response capture is bounded by
         // default because it grows per call, and reading an absent table as
         // unbounded would inherit `exec`'s posture into the surface the bound
@@ -3250,10 +4752,19 @@ mod tests {
         // The defaults are consts, so asserting they are positive is a
         // tautology clippy rightly refuses. What is checkable is the BEHAVIOUR
         // an absent table produces: bounded by the default, not unbounded.
-        let root = scratch_store("evict-default");
-        store_in(&root, Stream::Response, b"small").unwrap();
+        let root = scratch_store(&memory, "evict-default");
+        store_in(&memory, &root, Stream::Response, b"small").unwrap();
         // Well inside the default, so nothing goes...
-        assert_eq!(evict_to_budget_in(&root, None).unwrap(), 0);
+        assert_eq!(
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                None
+            )
+            .unwrap(),
+            0
+        );
         // ...and the default is a real bound rather than "no bound": the same
         // store under a table of one record evicts, which an unbounded reading
         // could never do.
@@ -3263,11 +4774,21 @@ mod tests {
             max_bytes: None,
             max_records: Some(0),
         };
-        assert_eq!(evict_to_budget_in(&root, Some(&one)).unwrap(), 1);
+        assert_eq!(
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&one)
+            )
+            .unwrap(),
+            1
+        );
     }
 
     #[test]
     fn eviction_crosses_sessions_by_append_order_rather_than_by_session_name() {
+        let memory = batten_fsio::memory::Memory::new();
         // `order` is monotone only WITHIN a session, so the sorted listing view is
         // session-lexicographic across two of them. Consuming that view evicts by
         // NAME: here the older session sorts last, so a sorted walk would take the
@@ -3276,20 +4797,41 @@ mod tests {
         //
         // Red on the defect: put `calls_in(dir)?` back in `evict_to_budget_in` and
         // the newest capture is the one that goes.
-        let root = scratch_store("evict-cross-session");
-        let old = store_in(&root, Stream::Response, b"older").unwrap();
-        let new = store_in(&root, Stream::Response, b"newer").unwrap();
+        let root = scratch_store(&memory, "evict-cross-session");
+        let old = store_in(&memory, &root, Stream::Response, b"older").unwrap();
+        let new = store_in(&memory, &root, Stream::Response, b"newer").unwrap();
         // The OLDER call belongs to the session whose id sorts LAST.
-        record_call_in(&root, &row("zzz", Some(&old.digest), None)).unwrap();
-        record_call_in(&root, &row("aaa", Some(&new.digest), None)).unwrap();
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &row("zzz", Some(&old.digest), None),
+        )
+        .unwrap();
+        record_call_in(
+            &batten_ambient::clock::Clock::default(),
+            &memory,
+            &root,
+            &row("aaa", Some(&new.digest), None),
+        )
+        .unwrap();
         let one = CaptureConfig {
             inline_max_bytes: None,
             result_max_tokens: None,
             max_bytes: None,
             max_records: Some(1),
         };
-        assert_eq!(evict_to_budget_in(&root, Some(&one)).unwrap(), 1);
-        let left: Vec<String> = list_in(&root)
+        assert_eq!(
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&one)
+            )
+            .unwrap(),
+            1
+        );
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -3302,8 +4844,34 @@ mod tests {
         assert!(!left.contains(&old.digest));
     }
 
+    /// THE BACKOFF IS THE RUN'S CLOCK (27 Dec, CLOUD-2904 AU30): a call log
+    /// lock another holder keeps is asked for again after a hold of the run's
+    /// clock, once between each pair of asks.
+    ///
+    /// Fails by: the backoff held on the host's clock, so the run's fake
+    /// counts no hold.
+    #[test]
+    fn the_call_log_lock_backs_off_on_the_runs_clock() {
+        use crate::fsio::files::Files as _;
+        let files = crate::fsio::memory::Memory::new();
+        let dir = Path::new("/store");
+        files.create_dir_all(dir).unwrap();
+        let _other = files
+            .try_lock(&dir.join("calls.lock"))
+            .unwrap()
+            .expect("the other holder takes the lock first");
+        let clock = batten_ambient::clock::Clock::fake_at(std::time::SystemTime::UNIX_EPOCH);
+        assert!(
+            super::take_call_lock(&clock, &files, dir)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(clock.held(), super::CALL_LOCK_ATTEMPTS);
+    }
+
     #[test]
     fn a_deduplicated_store_still_bounds_its_call_log() {
+        let memory = batten_fsio::memory::Memory::new();
         // THE STATE THE BOUND EXISTS FOR, and the one a trim behind the blob
         // budget never reached. Blobs are content-addressed, so a session
         // repeating one response holds the byte and record counts flat while the
@@ -3313,8 +4881,8 @@ mod tests {
         //
         // Red on the defect: move `bound_calls` behind the `total <= max_bytes`
         // return and the log keeps every row.
-        let root = scratch_store("bound-dedup");
-        let stored = store_in(&root, Stream::Response, b"same").unwrap();
+        let root = scratch_store(&memory, "bound-dedup");
+        let stored = store_in(&memory, &root, Stream::Response, b"same").unwrap();
         let one = CaptureConfig {
             inline_max_bytes: None,
             result_max_tokens: None,
@@ -3323,10 +4891,22 @@ mod tests {
         };
         // Well past `max_records * 4` rows, all naming the one deduplicated blob.
         for _ in 0..12 {
-            record_call_in(&root, &row("s", Some(&stored.digest), None)).unwrap();
-            evict_to_budget_in(&root, Some(&one)).unwrap();
+            record_call_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                &row("s", Some(&stored.digest), None),
+            )
+            .unwrap();
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&one),
+            )
+            .unwrap();
         }
-        let rows = calls_in(&root).unwrap();
+        let rows = calls_in(&memory, &root).unwrap();
         assert!(
             rows.len() <= 4,
             "the log kept {} rows against a bound of 4",
@@ -3342,13 +4922,26 @@ mod tests {
 
     #[test]
     fn the_digest_a_call_just_stored_survives_its_own_eviction() {
+        let memory = batten_fsio::memory::Memory::new();
         // CLOUD-2302: the call that stores a response points at it, so its own
         // eviction pass never takes it — even under a budget it alone exceeds.
-        let root = scratch_store("evict-keep");
-        let older = store_in(&root, Stream::Response, b"an older response").unwrap();
-        let kept = store_in(&root, Stream::Response, b"the response just stored").unwrap();
+        let root = scratch_store(&memory, "evict-keep");
+        let older = store_in(&memory, &root, Stream::Response, b"an older response").unwrap();
+        let kept = store_in(
+            &memory,
+            &root,
+            Stream::Response,
+            b"the response just stored",
+        )
+        .unwrap();
         for digest in [&older.digest, &kept.digest] {
-            record_call_in(&root, &row("s", Some(digest), None)).unwrap();
+            record_call_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                &row("s", Some(digest), None),
+            )
+            .unwrap();
         }
         let none = CaptureConfig {
             inline_max_bytes: None,
@@ -3357,10 +4950,17 @@ mod tests {
             max_records: None,
         };
         assert_eq!(
-            evict_to_budget_in_keeping(&root, Some(&none), Some(&kept.digest)).unwrap(),
+            evict_to_budget_in_keeping(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &root,
+                Some(&none),
+                Some(&kept.digest)
+            )
+            .unwrap(),
             1
         );
-        let left: Vec<String> = list_in(&root)
+        let left: Vec<String> = list_in(&memory, &root)
             .unwrap()
             .into_iter()
             .filter(|held| held.stream == Stream::Response.as_str())
@@ -3392,7 +4992,7 @@ mod tests {
             digest: None,
             absent: None,
         };
-        let rendered = serde_json::to_string(&minimal).unwrap();
+        let rendered = batten_facts::json::to_string(&minimal).unwrap();
         assert!(
             rendered.len() as u64 >= MIN_CALL_ROW_BYTES,
             "the minimal row renders in {} bytes, under the {MIN_CALL_ROW_BYTES}-byte floor",
@@ -3459,13 +5059,6 @@ mod tests {
         assert_ne!(Fidelity::DecodedContent, Fidelity::LexicalBytes);
     }
 
-    /// A live-capture directory under this process's own scratch space.
-    fn scratch_live(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("batten-spool-{}-{name}", std::process::id()));
-        drop(std::fs::remove_dir_all(&dir));
-        dir
-    }
-
     #[test]
     fn a_live_handle_cannot_be_mistaken_for_a_sealed_one() {
         // One separator per promise: `:` names bytes that will never change,
@@ -3477,29 +5070,26 @@ mod tests {
 
     #[test]
     fn a_reader_never_sees_past_the_watermark() {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         // The property the whole spool exists for, exercised through the one way
         // the file can genuinely run ahead of the watermark: a commit whose
         // publish lost the lock. The bytes land, the length does not, and a
         // reader must see the old length rather than the new bytes.
-        let dir = scratch_live("watermark");
-        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "unit").unwrap();
+        let dir = memory.scratch("watermark");
+        let mut spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "unit").unwrap();
         spool.commit(b"first").unwrap();
 
-        let held = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join("stdout@unit.lock"))
-            .unwrap();
-        // A second open file description in this same process still conflicts:
-        // `flock` locks the description, not the process.
-        fs4::FileExt::try_lock(&held).unwrap();
+        // Another reader part way through its own read.
+        let held = memory
+            .try_lock(&dir.join("stdout@unit.lock"))
+            .unwrap()
+            .expect("nobody holds it yet");
 
-        // A reader that cannot take the shared lock is BUSY, which is an outcome
+        // A reader that cannot take the lock is BUSY, which is an outcome
         // rather than an error — losing a race to an honest writer says nothing
         // about the capture, and the next read gets it.
         assert_eq!(
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap(),
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap(),
             LiveRead::Busy
         );
 
@@ -3510,7 +5100,7 @@ mod tests {
         drop(held);
 
         let LiveRead::Bytes(seen) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
         else {
             panic!("the lock is free again");
         };
@@ -3522,7 +5112,7 @@ mod tests {
         // makes "more context" a repeatable question rather than a stream to
         // parse.
         let LiveRead::Bytes(again) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
         else {
             panic!("the lock is free again");
         };
@@ -3530,26 +5120,30 @@ mod tests {
 
         // And the next publish extends it.
         spool.commit(b"-third").unwrap();
-        let LiveRead::Bytes(all) = read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+        let LiveRead::Bytes(all) =
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
         else {
             panic!("the lock is free again");
         };
         assert_eq!(all, b"first-second-third");
         assert_eq!(
-            live_watermark_in(&dir, LiveStream::STDOUT, "unit"),
+            live_watermark_in(&*memory, &dir, LiveStream::STDOUT, "unit"),
             Some(all.len() as u64)
         );
 
         // The one way the file still runs ahead of the watermark: bytes appended
         // and not yet published, the instant between `flush` and `replace`. A
         // reader must stop at the published length.
-        let mut ahead = std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join("stdout@unit"))
-            .unwrap();
-        std::io::Write::write_all(&mut ahead, b"-unpublished").unwrap();
+        let mut ahead = memory.extend(&dir.join("stdout@unit")).unwrap();
+        ahead.write_all(b"-unpublished").unwrap();
+        ahead.flush().unwrap();
+        assert_eq!(
+            memory.source_text_at(dir.join("stdout@unit")).unwrap(),
+            "first-second-third-unpublished",
+            "the premise: the file runs ahead"
+        );
         let LiveRead::Bytes(bounded) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
         else {
             panic!("the lock is free");
         };
@@ -3558,28 +5152,97 @@ mod tests {
 
     #[test]
     fn a_handle_nobody_opened_is_absent_rather_than_an_error() {
-        let dir = scratch_live("absent");
-        std::fs::create_dir_all(&dir).unwrap();
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("absent");
+        memory.create_dir_all_at(&dir).unwrap();
         assert_eq!(
-            read_live_in(&dir, LiveStream::STDOUT, "never", 0, 16).unwrap(),
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "never", 0, 16).unwrap(),
             LiveRead::Absent
         );
-        assert_eq!(live_watermark_in(&dir, LiveStream::STDOUT, "never"), None);
+        assert_eq!(
+            live_watermark_in(&*memory, &dir, LiveStream::STDOUT, "never"),
+            None
+        );
+    }
+
+    /// Fails by: an identical record rewritten through staging and rename on
+    /// every store — the fixed per-run cost of a quiet stream (CLOUD-2904).
+    ///
+    /// Every platform: the signal is the record's mtime, set to a fixed past
+    /// instant, which a staging write and rename would replace with now.
+    #[test]
+    fn an_identical_record_is_not_rewritten() {
+        let dir = crate::scratch::scratch("capture-same-record");
+        let first = store_in(&crate::fsio::disk::Disk, &dir, Stream::Stdout, b"").unwrap();
+        let path = dir.join(format!("stdout-{}", first.digest));
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(past))
+            .unwrap();
+        let again = store_in(&crate::fsio::disk::Disk, &dir, Stream::Stdout, b"").unwrap();
+        assert_eq!(again.digest, first.digest);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
+            "the record was rewritten"
+        );
+        std::fs::write(&path, b"torn").unwrap();
+        store_in(&crate::fsio::disk::Disk, &dir, Stream::Stdout, b"").unwrap();
+        assert_eq!(
+            crate::fsio::stream::source_bytes(&path).unwrap(),
+            b"",
+            "a differing record is repaired"
+        );
+    }
+
+    /// Fails by: a spool that touches the disk before anything is written to it
+    /// — the per-run cost every quiet stream paid (CLOUD-2904).
+    #[test]
+    fn a_spool_creates_nothing_until_its_first_write() {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("lazy").join("unmade");
+        let mut spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "quiet").unwrap();
+        spool.commit(b"").unwrap();
+        let again = spool.reopen().unwrap();
+        let made = |suffix: &str| {
+            memory.exists(&dir.join(format!(
+                "{}{suffix}",
+                live_handle(LiveStream::STDOUT, "quiet")
+            )))
+        };
+        assert!(!made(""), "an unwritten spool made its data file");
+        assert!(
+            !made(".watermark"),
+            "an unwritten spool published a watermark"
+        );
+        assert!(matches!(
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "quiet", 0, 16).unwrap(),
+            LiveRead::Absent
+        ));
+        drop(again);
+        spool.commit(b"hi").unwrap();
+        assert_eq!(
+            live_watermark_in(&*memory, &dir, LiveStream::STDOUT, "quiet"),
+            Some(2)
+        );
     }
 
     #[test]
     fn reopening_a_spool_keeps_what_is_already_in_it() {
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
         // The one case `reopen` exists for: a drain that hit its deadline leaves
         // the tee thread holding the spool, so the caller takes a second handle
         // instead of waiting. If that handle truncated, a timed-out drain would
         // seal an empty capture over a run that produced output.
-        let dir = scratch_live("reopen");
-        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "unit").unwrap();
+        let dir = memory.scratch("reopen");
+        let mut spool = Spool::open_in(memory.clone(), &dir, LiveStream::STDOUT, "unit").unwrap();
         spool.commit(b"kept").unwrap();
         let mut second = spool.reopen().unwrap();
         second.commit(b"-more").unwrap();
         let LiveRead::Bytes(seen) =
-            read_live_in(&dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
+            read_live_in(&*memory, &dir, LiveStream::STDOUT, "unit", 0, 4096).unwrap()
         else {
             panic!("nothing else holds this lock");
         };
@@ -3647,7 +5310,8 @@ mod tests {
         // makes that a property instead of a habit.
         for bad in [
             "nocolon",
-            "stdin:abc",
+            // `stdin` became a stream of its own (ad648b904): an unknown one.
+            "stdlog:abc",
             "stdout:",
             "stdout:../../etc/passwd",
             "stdout:not hex",
@@ -3845,25 +5509,26 @@ mod tests {
     /// response read as a shape, or a shape read as an empty response.
     #[test]
     fn each_response_shape_decodes_to_exactly_its_text() {
-        let decoded = |value: serde_json::Value| decode_response(&value).unwrap();
-        let canonical = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
-        let text = decoded(serde_json::json!("abc"));
+        let decoded = |value: batten_facts::json::Value| decode_response(&value).unwrap();
+        let canonical =
+            |value: batten_facts::json::Value| batten_facts::json::to_vec(&value).unwrap();
+        let text = decoded(batten_facts::json::json!("abc"));
         assert_eq!((text.bytes, text.blocks), (b"abc".to_vec(), 1));
-        let blocks = decoded(serde_json::json!([
+        let blocks = decoded(batten_facts::json::json!([
             {"type": "text", "text": "a"},
             {"type": "image"},
             {"type": "text", "text": "b"}
         ]));
         assert_eq!((blocks.bytes, blocks.blocks), (b"ab".to_vec(), 2));
-        let empty = decoded(serde_json::json!([]));
+        let empty = decoded(batten_facts::json::json!([]));
         assert_eq!((empty.bytes, empty.blocks), (Vec::new(), 0));
-        let framing = serde_json::json!([{"type": "image"}]);
+        let framing = batten_facts::json::json!([{"type": "image"}]);
         assert_eq!(decoded(framing.clone()).bytes, canonical(framing));
-        let shell = decoded(serde_json::json!({"stderr": "e", "stdout": "o", "x": 1}));
+        let shell = decoded(batten_facts::json::json!({"stderr": "e", "stdout": "o", "x": 1}));
         assert_eq!((shell.bytes, shell.blocks), (b"oe".to_vec(), 2));
-        let nothing = decoded(serde_json::json!({}));
+        let nothing = decoded(batten_facts::json::json!({}));
         assert_eq!((nothing.bytes, nothing.blocks), (Vec::new(), 0));
-        let other = serde_json::json!({"file": {"content": "x"}});
+        let other = batten_facts::json::json!({"file": {"content": "x"}});
         assert_eq!(decoded(other.clone()).bytes, canonical(other));
     }
 
@@ -3871,7 +5536,8 @@ mod tests {
     /// locator it never recorded, or reads an unreadable index as empty.
     #[test]
     fn the_locator_index_records_compares_and_fails_closed() {
-        let dir = crate::scratch::scratch("capture-locator-index");
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let dir = memory.scratch("capture-locator-index");
         let domain = identity::AddressDomain::Capture;
         let (first, second) = (
             identity::ContentAddress::of(domain, b"one"),
@@ -3881,7 +5547,7 @@ mod tests {
             Locator::IssueKey("K-1".into()),
             Locator::IssueKey("K-2".into()),
         );
-        let index = Index::at(dir.join("index"));
+        let index = Index::at(memory.clone(), dir.join("index"));
         assert_eq!(index.compare(&row, &first), Freshness::Absent);
         assert_eq!(index.current(&row), None);
         index.record(&row, &first).unwrap();
@@ -3895,7 +5561,7 @@ mod tests {
 
         // A directory where the index should be cannot be read: could not
         // look, and recording over it is refused rather than a wipe.
-        let hollow = Index::at(dir.clone());
+        let hollow = Index::at(memory, dir.clone());
         assert_eq!(hollow.compare(&row, &first), Freshness::Unavailable);
         assert!(hollow.record_locked(&row, &first).is_err());
     }
@@ -3905,16 +5571,19 @@ mod tests {
     #[test]
     fn a_staging_name_collision_retries_and_nothing_else_does() {
         use std::sync::atomic::Ordering;
-        let dir = crate::scratch::scratch("capture-staging");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("capture-staging");
         let pid = std::process::id();
         let next = STAGING_ATTEMPT.load(Ordering::Relaxed);
         for taken in next..next + 2 {
-            std::fs::write(dir.join(format!("x.{pid}.{taken}.tmp")), "").unwrap();
+            memory
+                .write_at(dir.join(format!("x.{pid}.{taken}.tmp")), "")
+                .unwrap();
         }
-        let (_, staged) = open_staging(&dir, "x").unwrap();
+        let (_, staged) = open_staging(&memory, &dir, "x").unwrap();
         assert_eq!(staged, dir.join(format!("x.{pid}.{}.tmp", next + 2)));
         let before = STAGING_ATTEMPT.load(Ordering::Relaxed);
-        assert!(open_staging(&dir.join("missing"), "x").is_err());
+        assert!(open_staging(&memory, &dir.join("missing"), "x").is_err());
         assert_eq!(STAGING_ATTEMPT.load(Ordering::Relaxed), before + 1);
     }
 
@@ -3924,54 +5593,77 @@ mod tests {
     fn a_live_capture_reads_from_its_offset_under_its_repository() {
         let repo = contained_repo("capture-live");
         let stream = LiveStream::new(Stream::Stdout).unwrap();
-        let mut spool = Spool::open(&repo, stream, "k").unwrap();
+        let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+        let cache = crate::run_cache::ParseCache::off().with_files(memory.clone());
+        let mut spool = Spool::open(&cache, &repo, stream, "k").unwrap();
         spool.commit(b"hello").unwrap();
         let live = state::repo_state_dir(&repo)
             .unwrap()
             .join("captures")
             .join("live");
         assert_eq!(
-            read_live_in(&live, stream, "k", 2, 100).unwrap(),
+            read_live_in(&*memory, &live, stream, "k", 2, 100).unwrap(),
             LiveRead::Bytes(b"llo".to_vec())
         );
-        assert_eq!(live_watermark(&repo, stream, "k").unwrap(), Some(5));
-        assert_eq!(live_watermark_in(&live, stream, "k"), Some(5));
-        assert_eq!(live_watermark(&repo, stream, "other").unwrap(), None);
+        assert_eq!(live_watermark(&cache, &repo, stream, "k").unwrap(), Some(5));
+        assert_eq!(live_watermark_in(&*memory, &live, stream, "k"), Some(5));
+        assert_eq!(
+            live_watermark(&cache, &repo, stream, "other").unwrap(),
+            None
+        );
+        assert!(!live.exists(), "the host's disk holds none of it");
     }
 
     /// Fails by: a field with no content indexed as one, or one with content
     /// left out.
     #[test]
     fn a_view_indexes_exactly_the_fields_with_content() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-view");
-        let document = serde_json::json!({
+        let document = batten_facts::json::json!({
             "a": "", "b": [], "c": {}, "d": "x\ny", "e": null, "f": 1
         });
-        let (_, index) = view(&repo, &pointer("v1"), document.to_string().as_bytes())
-            .unwrap()
-            .unwrap();
+        let (_, index) = view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &pointer("v1"),
+            document.to_string().as_bytes(),
+        )
+        .unwrap()
+        .unwrap();
         let mut pointers: Vec<&str> = index.iter().map(|field| field.pointer.as_str()).collect();
         pointers.sort_unstable();
         assert_eq!(pointers, vec!["/d", "/f"]);
     }
 
     /// Fails by: any leaf's section placed on the wrong lines, counted at the
-    /// wrong size, taken from the wrong spill, or a null or an empty object
-    /// treated as the other.
+    /// wrong size, taken from the wrong spill, a null or an empty object
+    /// treated as the other, or an empty array walked to nothing.
     #[test]
     fn a_result_view_places_every_leaf_and_streams_its_spill() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-result-view");
+        memory.create_dir_all_at(repo.parent().unwrap()).unwrap();
         let spill = repo.parent().unwrap().join("spill");
-        std::fs::write(&spill, "x\ny\nz").unwrap();
+        memory.write_at(&spill, "x\ny\nz").unwrap();
         let decoy = repo.parent().unwrap().join("decoy");
-        std::fs::write(&decoy, "decoy").unwrap();
-        let result = serde_json::json!({
-            "a": {"b": "one\ntwo", "e": {}, "n": null},
+        memory.write_at(&decoy, "decoy").unwrap();
+        let result = batten_facts::json::json!({
+            "a": {"b": "one\ntwo", "e": {}, "k": [], "n": null},
             "s": "MARK",
             "t": "plain"
         });
         let spills = [("OTHER".to_owned(), decoy), ("MARK".to_owned(), spill)];
-        let (path, index) = result_view_spilled(&repo, &pointer("r1"), &result, &spills).unwrap();
+        let (path, index) = result_view_spilled(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &pointer("r1"),
+            &result,
+            &spills,
+        )
+        .unwrap();
         let placed: Vec<(&str, usize, usize, usize)> = index
             .iter()
             .map(|field| (field.pointer.as_str(), field.from, field.to, field.bytes))
@@ -3981,37 +5673,170 @@ mod tests {
             vec![
                 ("/a/b", 2, 3, 7),
                 ("/a/e", 5, 5, 2),
-                ("/s", 7, 9, 5),
-                ("/t", 11, 11, 5)
+                ("/a/k", 7, 7, 2),
+                ("/s", 9, 11, 5),
+                ("/t", 13, 13, 5)
             ]
         );
         assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "## /a/b\none\ntwo\n## /a/e\n{}\n## /s\nx\ny\nz\n## /t\nplain\n"
+            memory.source_text_at(path).unwrap(),
+            "## /a/b\none\ntwo\n## /a/e\n{}\n## /a/k\n[]\n## /s\nx\ny\nz\n## /t\nplain\n"
         );
     }
 
-    /// Fails by: a view recognised outside the store's `views`, or a non-view
-    /// file inside it.
+    /// Fails by: a nonempty array written whole as one leaf rather than
+    /// walked member by member (the array arm's `!items.is_empty()` guard
+    /// read as `false`), so a content array's text sits under its parent's
+    /// pointer as one escaped line (CLOUD-2284, CLOUD-2789).
     #[test]
-    fn only_a_markdown_file_in_the_views_directory_is_a_view() {
+    fn a_result_view_walks_each_member_of_a_nonempty_array() {
+        let memory = batten_fsio::memory::Memory::new();
+        let repo = contained_repo("capture-result-view-array");
+        let result = batten_facts::json::json!({"c": ["one", {"y": "two"}]});
+        let (path, _) = result_view_spilled(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &pointer("r1"),
+            &result,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            memory.source_text_at(path).unwrap(),
+            "## /c/0\none\n## /c/1/y\ntwo\n"
+        );
+    }
+
+    /// Fails by: a leaf of exactly the cap refused as over it.
+    #[test]
+    fn a_json_leaf_exactly_at_the_cap_is_pretty_printed() {
+        let pretty = pretty_leaf_of(0).expect("at the cap is under it");
+        assert!(pretty.lines().count() > 1);
+    }
+
+    /// Fails by: a leaf past the cap parsed and printed again, so its section
+    /// is not the text the host sent.
+    #[test]
+    fn a_json_leaf_over_the_cap_is_left_as_it_came() {
+        assert_eq!(pretty_leaf_of(1), None);
+    }
+
+    /// [`pretty_json`]'s answer for one line of JSON `over` bytes past the cap.
+    fn pretty_leaf_of(over: usize) -> Option<String> {
+        let files = crate::fsio::memory::Memory::new();
+        let cap = usize::try_from(crate::stream_input::RESTORE_MAX_BYTES).unwrap();
+        let text = format!("[\"{}\"]", "x".repeat(cap + over - 4));
+        assert_eq!(text.len(), cap + over);
+        files.replace_at("/leaf", &text).unwrap();
+        pretty_json(&files, Path::new("/leaf")).unwrap()
+    }
+
+    /// Fails by: a stored capture or a view not recognised as the store, or a
+    /// file outside the store recognised as one.
+    #[test]
+    fn every_file_in_the_capture_store_is_a_pointer_target() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-is-view");
-        let dir = captures_dir(&repo).unwrap();
-        assert!(is_view(&repo, &dir.join("views").join("x.md")));
-        assert!(!is_view(&repo, &dir.join("views").join("x.txt")));
-        assert!(!is_view(&repo, &dir.join("other").join("x.md")));
+        let dir = captures_dir(&crate::run_cache::ParseCache::off(), &repo).unwrap();
+        assert!(is_view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &dir.join("views").join("x.md")
+        ));
+        assert!(is_view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &dir.join("response-abc123")
+        ));
+        assert!(is_view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &dir
+        ));
+        assert!(!is_view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &repo.join("x.md")
+        ));
+        assert!(!is_view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &dir.with_file_name("captures-not").join("x.md")
+        ));
+    }
+
+    /// Fails by: a path into the store spelled through a detour
+    /// (`<sibling>/../captures/…`) read as outside it. Spelled that way it does
+    /// not start with the store's own spelling, so only the canonical side of
+    /// the comparison can recognise it.
+    #[test]
+    fn a_store_path_spelled_through_a_detour_is_still_the_store() {
+        let memory = batten_fsio::memory::Memory::new();
+        let repo = contained_repo("capture-is-view-detour");
+        let dir = captures_dir(&crate::run_cache::ParseCache::off(), &repo).unwrap();
+        memory.create_dir_all_at(dir.join("views")).unwrap();
+        memory
+            .write_at(dir.join("views").join("x.md"), "x")
+            .unwrap();
+        let sibling = dir.with_file_name("captures-sibling");
+        memory.create_dir_all_at(&sibling).unwrap();
+        let detour = sibling
+            .join("..")
+            .join(dir.file_name().unwrap())
+            .join("views")
+            .join("x.md");
+        assert!(!detour.starts_with(&dir), "the premise: spelled apart");
+        assert!(is_view(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &detour
+        ));
     }
 
     /// Fails by: a listing that misses a stored capture, or a prune that
     /// miscounts what it removed.
     #[test]
     fn a_prune_removes_and_counts_every_listed_capture() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-prune");
-        store(&repo, Stream::Stdout, b"a").unwrap();
-        store(&repo, Stream::Stderr, b"b").unwrap();
-        assert_eq!(list(&repo).unwrap().len(), 2);
-        assert_eq!(prune(&repo).unwrap(), 2);
-        assert!(list(&repo).unwrap().is_empty());
+        store(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            Stream::Stdout,
+            b"a",
+        )
+        .unwrap();
+        store(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            Stream::Stderr,
+            b"b",
+        )
+        .unwrap();
+        assert_eq!(
+            list(&crate::run_cache::ParseCache::off(), &memory, &repo)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            prune(&crate::run_cache::ParseCache::off(), &memory, &repo).unwrap(),
+            2
+        );
+        assert!(
+            list(&crate::run_cache::ParseCache::off(), &memory, &repo)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     /// Fails by: a chunk that is not cut at its last newline when the text runs
@@ -4047,6 +5872,7 @@ mod tests {
     /// byte budget below its declared eight mebibytes.
     #[test]
     fn eviction_removes_exactly_enough_for_each_budget() {
+        let memory = batten_fsio::memory::Memory::new();
         let config = |max_bytes: Option<u64>, max_records: Option<u64>| CaptureConfig {
             max_bytes,
             max_records,
@@ -4054,37 +5880,70 @@ mod tests {
             result_max_tokens: None,
         };
         let filled = |name: &str, records: u8| {
-            let dir = crate::scratch::scratch(name);
+            let dir = memory.scratch(name);
             for byte in 0..records {
-                store_in(&dir, Stream::Response, &[byte; 100]).unwrap();
+                store_in(&memory, &dir, Stream::Response, &[byte; 100]).unwrap();
             }
             dir
         };
         // Over the byte budget alone: one record makes room.
         let dir = filled("capture-evict-bytes", 3);
         assert_eq!(
-            evict_to_budget_in(&dir, Some(&config(Some(250), None))).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &dir,
+                Some(&config(Some(250), None))
+            )
+            .unwrap(),
             1
         );
         // Over the record budget alone: two records make room.
         let dir = filled("capture-evict-records", 3);
         assert_eq!(
-            evict_to_budget_in(&dir, Some(&config(None, Some(1)))).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &dir,
+                Some(&config(None, Some(1)))
+            )
+            .unwrap(),
             2
         );
         // Inside both: nothing goes.
         let dir = filled("capture-evict-none", 3);
-        assert_eq!(evict_to_budget_in(&dir, None).unwrap(), 0);
+        assert_eq!(
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &dir,
+                None
+            )
+            .unwrap(),
+            0
+        );
         // A store exactly at the byte budget sits inside it, and one byte more
         // is past it: the budget is the boundary itself, either way.
         let dir = filled("capture-evict-boundary", 3);
         assert_eq!(
-            evict_to_budget_in(&dir, Some(&config(Some(300), None))).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &dir,
+                Some(&config(Some(300), None))
+            )
+            .unwrap(),
             0
         );
-        store_in(&dir, Stream::Response, b"y").unwrap();
+        store_in(&memory, &dir, Stream::Response, b"y").unwrap();
         assert_eq!(
-            evict_to_budget_in(&dir, Some(&config(Some(300), None))).unwrap(),
+            evict_to_budget_in(
+                &batten_ambient::clock::Clock::default(),
+                &memory,
+                &dir,
+                Some(&config(Some(300), None))
+            )
+            .unwrap(),
             1
         );
         // The default byte budget is the eight mebibytes it declares.
@@ -4092,10 +5951,23 @@ mod tests {
 
         let repo = contained_repo("capture-evict-repo");
         for byte in 0..3_u8 {
-            store(&repo, Stream::Response, &[byte; 10]).unwrap();
+            store(
+                &crate::run_cache::ParseCache::off(),
+                &memory,
+                &repo,
+                Stream::Response,
+                &[byte; 10],
+            )
+            .unwrap();
         }
         assert_eq!(
-            evict_to_budget(&repo, Some(&config(None, Some(1)))).unwrap(),
+            evict_to_budget(
+                &crate::run_cache::ParseCache::off(),
+                &memory,
+                &repo,
+                Some(&config(None, Some(1)))
+            )
+            .unwrap(),
             2
         );
     }
@@ -4103,14 +5975,29 @@ mod tests {
     /// Fails by: a call or an escape that is reported recorded and is not.
     #[test]
     fn a_call_and_an_escape_each_leave_their_row() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-record-call");
-        record_call(&repo, &row("s", Some("d1"), None)).unwrap();
+        record_call(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &row("s", Some("d1"), None),
+        )
+        .unwrap();
         let handle = Handle {
             stream: Stream::Response,
             digest: "d2".to_owned(),
         };
-        record_escape(&repo, &handle, 7).unwrap();
-        let rows = calls(&repo).unwrap();
+        record_escape(
+            &crate::run_cache::ParseCache::off(),
+            &batten_ambient::host::HostEnv::default(),
+            &memory,
+            &repo,
+            &handle,
+            7,
+        )
+        .unwrap();
+        let rows = calls(&crate::run_cache::ParseCache::off(), &memory, &repo).unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().any(|it| it.source == RAW_ESCAPE
             && it.tool == "7"
@@ -4121,6 +6008,7 @@ mod tests {
     /// giving up a recent row while a built-in result's row remains.
     #[test]
     fn trimming_drops_built_in_results_first_then_the_oldest() {
+        let memory = batten_fsio::memory::Memory::new();
         let labelled = |tool: &str, builtin: bool| {
             let mut it = row("s", None, Some("none"));
             it.tool = tool.to_owned();
@@ -4130,9 +6018,9 @@ mod tests {
             it
         };
         let kept = |name: &str, rows: &[CallRow]| -> Vec<String> {
-            let dir = crate::scratch::scratch(name);
-            trim_calls(&dir, rows, 1).unwrap();
-            read_calls(&dir.join("calls"))
+            let dir = memory.scratch(name);
+            trim_calls(&memory, &dir, rows, 1).unwrap();
+            read_calls(&memory, &dir.join("calls"))
                 .into_iter()
                 .map(|it| it.tool)
                 .collect()
@@ -4159,10 +6047,26 @@ mod tests {
     /// Fails by: a tool-less lookup that finds nothing it was keyed to.
     #[test]
     fn a_tool_less_lookup_finds_the_keyed_response() {
+        let memory = batten_fsio::memory::Memory::new();
         let repo = contained_repo("capture-find-any");
-        let capture = store(&repo, Stream::Response, br#"{"id":"K-1"}"#).unwrap();
-        record_call(&repo, &row("s", Some(&capture.digest), None)).unwrap();
+        let capture = store(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            Stream::Response,
+            br#"{"id":"K-1"}"#,
+        )
+        .unwrap();
+        record_call(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
+            &repo,
+            &row("s", Some(&capture.digest), None),
+        )
+        .unwrap();
         let found = find_any_tool(
+            &crate::run_cache::ParseCache::off(),
+            &memory,
             &repo,
             &Selector {
                 tools: &[],
@@ -4183,6 +6087,4 @@ one that asserts a commit made under a held lock is readable with no later one.
 
 The suite is this file's own unit tier, as `landed.rs` declares for itself.
 
-#MUTANT-SUITE crates/batten/src/capture.rs
-#MUTANT publish-skipped|s@^        // Unconditional: the rename is the atomicity, and a skipped publish has$@        if self.written > 5 { return Ok(()); }@|a_reader_never_sees_past_the_watermark
 */

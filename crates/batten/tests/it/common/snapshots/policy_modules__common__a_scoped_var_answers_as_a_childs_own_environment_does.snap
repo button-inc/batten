@@ -1,0 +1,6 @@
+---
+source: crates/batten/tests/it/common/mod.rs
+expression: "recorded.join(\"\\n\")"
+---
+Some("from the environment"): from the environment
+None: <unset>

@@ -1,0 +1,63 @@
+requires = "^1.24"
+summary = "Config-lint's file cases own an in-memory tree, so none names a scratch directory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/config_lint.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = ["repo_with_config"], only = [
+    '"ci-absent"',
+    '"ci-agrees"',
+    '"ci-bad-payload"',
+    '"ci-denies-linear"',
+    '"ci-extra-method"',
+    '"ci-legacy"',
+    '"ci-legacy-wrong"',
+    '"ci-missing-check"',
+    '"ci-no-flag"',
+    '"ci-not-a-ruleset"',
+    '"ci-omits-methods"',
+    '"ci-stable"',
+    '"ci-stale-check"',
+    '"ci-unknown-key"',
+    '"ci-unreadable-rules"',
+    '"deferral-no-manifest"',
+    '"deferral-reached"',
+    '"deferral-waiting"',
+    '"host-agree"',
+    '"host-drift"',
+    '"host-error-payload"',
+    '"judge-absent"',
+    '"judge-no-protected"',
+    '"judge-unstated"',
+    '"lint-absent-set"',
+    '"lint-all-empty"',
+    '"lint-clean"',
+    '"lint-empty-protected"',
+    '"lint-line-number"',
+    '"lint-malformed"',
+    '"lint-perf-exempt-refused"',
+    '"lint-pin-headed"',
+    '"lint-pointer-only"',
+    '"lint-rule-disabled"',
+    '"lint-unresolved-dropped"',
+    '"lint-waiver-refused"',
+  ] },
+  { primitive = "redirect-calls", from = ["repo_with_config"], to = "authority" },
+]
+
+[[fixtures]]
+before = '''
+#[test]
+fn a_clean_config_exits_zero() {
+    let dir = repo_with_config("lint-clean", "version = 1\n");
+    let said = "repo_with_config(\"lint-clean\", x)";
+    let output = lint(&dir, &[]);
+}
+'''
+after = '''
+#[test]
+fn a_clean_config_exits_zero() {
+    let dir = authority("version = 1\n");
+    let said = "repo_with_config(\"lint-clean\", x)";
+    let output = lint(&dir, &[]);
+}
+'''

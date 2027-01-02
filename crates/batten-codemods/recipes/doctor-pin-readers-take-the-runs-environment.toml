@@ -1,0 +1,63 @@
+requires = "^1.22"
+summary = "Doctor reads the pinned-programs and task-set records under the run's environment: its pin, record and minted-fact readers take it from their cache-holding callers (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_is_absent",
+    "provided_by_pin",
+    "minted",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "minted",
+    "crate::taskset::cached",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "record_is_absent",
+    "provided_by_pin",
+    "minted",
+    "unminted_facts",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "minted",
+  ], from = [
+    "&cache.env()",
+  ], to = "&batten_ambient::host::HostEnv::default()", within = [
+    "has_session_start_reader",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn record_is_absent(root: &Path) -> bool {
+    let note = "record_is_absent(root)";
+    crate::taskset::cached(root).is_none()
+}
+pub fn diagnose(cache: &ParseCache, dir: &Path) -> bool {
+    let kept = other::record_is_absent(dir);
+    record_is_absent(dir)
+}
+pub fn has_session_start_reader(fact: Fact) -> bool {
+    minted(fact, Path::new("/nonexistent")).is_some()
+}
+fn minted(fact: Fact, root: &Path) -> Option<bool> {
+    Some(crate::taskset::cached(root).is_some())
+}
+"""
+after = """
+fn record_is_absent(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let note = "record_is_absent(root)";
+    crate::taskset::cached(root).is_none()
+}
+pub fn diagnose(cache: &ParseCache, dir: &Path) -> bool {
+    let kept = other::record_is_absent(dir);
+    record_is_absent(&cache.env(), dir)
+}
+pub fn has_session_start_reader(fact: Fact) -> bool {
+    minted(&batten_ambient::host::HostEnv::default(), fact, Path::new("/nonexistent")).is_some()
+}
+fn minted(env: &batten_ambient::host::HostEnv, fact: Fact, root: &Path) -> Option<bool> {
+    Some(crate::taskset::cached(root).is_some())
+}
+"""

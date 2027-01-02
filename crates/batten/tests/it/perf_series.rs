@@ -50,7 +50,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{batten, git_in, scratch, stderr, stdout, write};
+use crate::common::{batten, scratch, stderr, stdout, write};
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -75,8 +75,7 @@ fn repo(name: &str) -> PathBuf {
     // `-c init.defaultBranch=main` on every invocation — which is the trunk this
     // fixture needs.
     crate::common::init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -88,56 +87,29 @@ fn record(dir: &Path, input: &str) -> Output {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten perf record");
-    {
-        use std::io::Write as _;
-        // A REFUSAL CAN BEAT THE WRITE: off trunk the child refuses and exits
-        // before it reads, so its end of the pipe may already be closed. The
-        // refusal is what such a case asserts, so a broken pipe is not the
-        // write failing; any other error still is.
-        let written = child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(input.as_bytes());
-        if let Err(error) = written {
-            assert_eq!(
-                error.kind(),
-                std::io::ErrorKind::BrokenPipe,
-                "write records: {error}"
-            );
-        }
-    }
-    child.wait_with_output().expect("run batten perf record")
+    command
+        .output_with_stdin(input)
+        .expect("run batten perf record")
 }
 
-/// The note this repository carries for HEAD, or `None`.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays — the ORACLE must be git itself. This asserts that `batten perf \
-              record` wrote a note real git can read on the ref it named, and reading \
-              it back through the same gix code that wrote it would test the backend \
-              against itself. `lease_record.rs` is the precedent; test-only, so no \
-              shipped path spawns here."
-)]
+/// The note `notes_ref` carries for HEAD, or `None`.
+///
+/// THE ORACLE IS GIX'S OBJECT MODEL, read here directly (CLOUD-3135): the
+/// notes tree a reader walks, not `batten`'s writer read back through itself,
+/// and no case spawns git.
+fn note_on(dir: &Path, notes_ref: &str) -> Option<String> {
+    let repo = gix::open(dir).expect("open the fixture");
+    let head = repo.head_id().expect("HEAD").detach().to_string();
+    let mut reference = repo.try_find_reference(notes_ref).expect("read the ref")?;
+    let tree = reference.peel_to_tree().expect("the notes tree");
+    let entry = tree.find_entry(head.as_str())?;
+    let blob = entry.object().expect("the note blob");
+    Some(String::from_utf8_lossy(&blob.data).into_owned())
+}
+
+/// The note this repository carries for HEAD on `refs/notes/perf`.
 fn note(dir: &Path) -> Option<String> {
-    let head = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(dir)
-            .args(["rev-parse", "HEAD"])
-            .output()
-            .expect("rev-parse")
-            .stdout,
-    )
-    .expect("utf8");
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(["notes", "--ref=perf", "show", head.trim()])
-        .output()
-        .expect("git notes show");
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    note_on(dir, "refs/notes/perf")
 }
 
 #[test]
@@ -163,7 +135,7 @@ fn a_measurement_on_trunk_is_recorded_and_the_pointer_names_the_ref() {
 #[test]
 fn a_measurement_off_trunk_is_refused_and_nothing_is_written() {
     let dir = repo("off-trunk");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     let outcome = record(&dir, RECORDS);
     let cause = stderr(&outcome);
     assert_eq!(outcome.status.code(), Some(2), "{cause}");
@@ -235,17 +207,7 @@ fn the_metric_and_runner_are_stamped_into_the_record() {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(RECORDS.as_bytes())
-            .expect("write");
-    }
-    let outcome = child.wait_with_output().expect("run");
+    let outcome = command.output_with_stdin(RECORDS).expect("run");
     assert_eq!(outcome.status.code(), Some(0), "{}", stderr(&outcome));
 
     let stored = note(&dir).expect("a note on HEAD");
@@ -256,23 +218,14 @@ fn the_metric_and_runner_are_stamped_into_the_record() {
 /// The series lives on its OWN ref: the default notes ref is what a contributor
 /// is most likely to have local edits on, and a series is not a comment.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays — the ORACLE must be git itself. This asserts that `batten perf \
-              record` wrote a note real git can read on the ref it named, and reading \
-              it back through the same gix code that wrote it would test the backend \
-              against itself. `lease_record.rs` is the precedent; test-only, so no \
-              shipped path spawns here."
-)]
 fn the_series_is_not_written_to_the_default_notes_ref() {
     let dir = repo("own-ref");
     assert_eq!(record(&dir, RECORDS).status.code(), Some(0));
-    let default = std::process::Command::new("git")
-        .current_dir(&dir)
-        .args(["notes", "show", "HEAD"])
-        .output()
-        .expect("git notes show");
-    assert!(!default.status.success(), "refs/notes/commits is untouched");
+    assert_eq!(
+        note_on(&dir, "refs/notes/commits"),
+        None,
+        "refs/notes/commits is untouched"
+    );
 }
 
 /// The retired programs are gone and the task names their workflow uses survive.
@@ -292,7 +245,7 @@ fn the_retired_programs_are_gone_and_their_task_names_survive() {
             "{path} is retired and must not be back"
         );
     }
-    let tasks = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+    let tasks = batten::fsio::stream::source_text(root.join("mise.toml")).expect("mise.toml");
     for declared in [r#"[tasks."perf"]"#, r#"[tasks."perf-record"]"#] {
         assert!(
             tasks.contains(declared),

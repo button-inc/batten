@@ -1,0 +1,34 @@
+requires = "^1.22"
+summary = "A local object read opens the repository under the environment it is handed: `lease::odb_object` takes `env` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "odb_object",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::open_fresh",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "odb_object",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn odb_object(repo: &Path, id: &str) -> Result<(ObjectKind, Vec<u8>)> {
+    let note = "odb_object(repo, id)";
+    let repo = crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), repo)?;
+    let kept = other::odb_object(repo, id);
+    todo!()
+}
+"""
+after = """
+pub fn odb_object(env: &batten_ambient::host::HostEnv, repo: &Path, id: &str) -> Result<(ObjectKind, Vec<u8>)> {
+    let note = "odb_object(repo, id)";
+    let repo = crate::git::open_fresh(env, repo)?;
+    let kept = other::odb_object(repo, id);
+    todo!()
+}
+"""

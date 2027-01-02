@@ -39,6 +39,7 @@
 //! nobody here has measured, so it would be exactly the unmethodical figure this
 //! benchmark exists to beat.
 
+use crate::fsio::files::FilesAt as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -160,9 +161,9 @@ pub struct Workloads {
 /// the INPUTS, not defaults this program supplies** — a benchmark that invented
 /// a divisor when it could not read one would publish a number with no primary
 /// behind it.
-pub fn method(root: &Path) -> Result<Method> {
+pub fn method(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<Method> {
     let path = root.join(METHOD);
-    let text = std::fs::read_to_string(&path).with_context(|| {
+    let text = files.source_text_at(&path).with_context(|| {
         format!("token-bench: {METHOD} is missing — the method is an input, not a default")
     })?;
     toml::from_str(&text).with_context(|| format!("token-bench: {METHOD} did not parse"))
@@ -173,9 +174,9 @@ pub fn method(root: &Path) -> Result<Method> {
 /// # Errors
 ///
 /// A file that is missing or will not parse.
-pub fn workloads(root: &Path) -> Result<Workloads> {
+pub fn workloads(files: &dyn crate::fsio::files::Files, root: &Path) -> Result<Workloads> {
     let path = root.join(WORKLOADS);
-    let text = std::fs::read_to_string(&path).with_context(|| {
+    let text = files.source_text_at(&path).with_context(|| {
         format!("token-bench: {WORKLOADS} is missing — the workloads are an input, not a default")
     })?;
     toml::from_str(&text).with_context(|| format!("token-bench: {WORKLOADS} did not parse"))
@@ -286,21 +287,28 @@ pub fn reduce(runs: &[Vec<u8>], exit: i32, steps: usize) -> Arm {
 ///
 /// A missing fixture, or a file inside one without the suffix — which would be a
 /// fixture the gates DO see, and is a defect rather than a variation.
-pub fn materialize(root: &Path, name: &str, into: &Path) -> Result<PathBuf> {
+pub fn materialize(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    name: &str,
+    into: &Path,
+) -> Result<PathBuf> {
     let source = root.join("bench/tokens/fixtures").join(name);
-    if !source.is_dir() {
+    if !files.is_dir(&source) {
         bail!("token-bench: no fixture at bench/tokens/fixtures/{name}");
     }
     let target = into.join(name);
-    if target.is_dir() {
+    if files.is_dir(&target) {
         return Ok(target);
     }
-    std::fs::create_dir_all(&target).context("token-bench: could not create the fixture")?;
+    files
+        .create_dir_all_at(&target)
+        .context("token-bench: could not create the fixture")?;
 
-    let mut files: Vec<PathBuf> = Vec::new();
-    collect(&source, &mut files)?;
-    files.sort();
-    for file in &files {
+    let mut found: Vec<PathBuf> = Vec::new();
+    collect(files, &source, &mut found)?;
+    found.sort();
+    for file in &found {
         let relative = file
             .strip_prefix(&source)
             .context("token-bench: a fixture file escaped its fixture")?;
@@ -316,20 +324,31 @@ pub fn materialize(root: &Path, name: &str, into: &Path) -> Result<PathBuf> {
         };
         let destination = target.join(&stripped);
         if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).context("token-bench: could not stage a fixture")?;
+            files
+                .create_dir_all_at(parent)
+                .context("token-bench: could not stage a fixture")?;
         }
-        std::fs::copy(file, &destination).context("token-bench: could not stage a fixture")?;
+        files
+            .copy(file, &destination)
+            .context("token-bench: could not stage a fixture")?;
     }
     Ok(target)
 }
 
 /// Every file under `dir`, depth first.
-fn collect(dir: &Path, into: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in std::fs::read_dir(dir).context("token-bench: could not read a fixture")? {
+fn collect(
+    files: &dyn crate::fsio::files::Files,
+    dir: &Path,
+    into: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for entry in files
+        .read_dir_at(dir)
+        .context("token-bench: could not read a fixture")?
+    {
         let entry = entry.context("token-bench: could not read a fixture entry")?;
         let path = entry.path();
-        if path.is_dir() {
-            collect(&path, into)?;
+        if files.is_dir(&path) {
+            collect(files, &path, into)?;
         } else {
             into.push(path);
         }
@@ -374,9 +393,23 @@ pub struct Measured {
 /// **A failing step is the normal case, not an error.** `check` exits 2 over
 /// findings and `exec` exits 1 over a promoted zero, and both codes are part of
 /// the answer rather than a harness problem.
-fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)> {
+fn run_arm(
+    cache: &crate::run_cache::ParseCache,
+    dir: &Path,
+    steps: &[String],
+    binary: &Path,
+) -> Result<(Vec<u8>, i32)> {
     let mut output = Vec::new();
     let mut exit = 0;
+    // THE STATE STORE IS THE ARM'S OWN, AND ITS SPELLING IS NOT MEASURED. A stored
+    // output's pointer names its view by absolute path, and that prefix is the
+    // machine's: measured, the committed table could not be reproduced from a
+    // copy of the tree because the run there wrote under a longer root. Beside
+    // the fixture, never in it, so `check` sees no stray file; replaced by the
+    // variable's name before counting, so the figure is the same on every host.
+    let state = dir.with_extension("state");
+    let spelled = state.to_string_lossy().into_owned();
+    let published = [(String::from("XDG_DATA_HOME"), Some(spelled.clone()))];
     for step in steps {
         let step = step.replace("$BATTEN", &binary.to_string_lossy());
         // THROUGH THE PLACED ADAPTER (review of #928). Running the step sequence
@@ -392,10 +425,16 @@ fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)
         // streams with a newline — so a stability comparison still decides
         // exactly what it decided before.
         let argv = ["sh", "-c", step.as_str()].map(ToOwned::to_owned);
-        let (code, text) =
-            crate::exec::piped_argv(dir, &argv, "", crate::exec::Diagnostics::Keep, &[])
-                .with_context(|| format!("token-bench: could not run `{step}`"))?;
-        output.extend_from_slice(text.as_bytes());
+        let (code, text) = crate::exec::piped_argv(
+            cache,
+            dir,
+            &argv,
+            "",
+            crate::exec::Diagnostics::Keep,
+            &published,
+        )
+        .with_context(|| format!("token-bench: could not run `{step}`"))?;
+        output.extend_from_slice(text.replace(&spelled, "$XDG_DATA_HOME").as_bytes());
         exit = code;
     }
     Ok((output, exit))
@@ -406,8 +445,13 @@ fn run_arm(dir: &Path, steps: &[String], binary: &Path) -> Result<(Vec<u8>, i32)
 /// # Errors
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
-pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measured>> {
-    let declared = workloads(root)?;
+pub fn measure(
+    cache: &crate::run_cache::ParseCache,
+    root: &Path,
+    binary: &Path,
+    scratch: &Path,
+) -> Result<Vec<Measured>> {
+    let declared = workloads(cache.files(), root)?;
     let mut measured = Vec::new();
     for workload in &declared.workload {
         if workload.not_measured.is_some() {
@@ -417,7 +461,7 @@ pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measure
             });
             continue;
         }
-        let dir = materialize(root, &workload.fixture, scratch)?;
+        let dir = materialize(cache.files(), root, &workload.fixture, scratch)?;
         // `exec` resolves its capture store from the repository root, so a
         // fixture without a git dir is not a runnable workload.
         seed_git(&dir)?;
@@ -430,7 +474,7 @@ pub fn measure(root: &Path, binary: &Path, scratch: &Path) -> Result<Vec<Measure
             let mut runs = Vec::new();
             let mut exit = 0;
             for _ in 0..workload.runs.max(1) {
-                let (bytes, code) = run_arm(&dir, steps, binary)?;
+                let (bytes, code) = run_arm(cache, &dir, steps, binary)?;
                 exit = code;
                 runs.push(bytes);
             }
@@ -826,9 +870,13 @@ fn render_tail(out: &mut String, method: &Method, counted: usize, uncounted: usi
 /// # Errors
 ///
 /// A missing input.
-pub fn render(root: &Path, measured: &[Measured]) -> Result<String> {
-    let method = method(root)?;
-    let declared = workloads(root)?;
+pub fn render(
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    measured: &[Measured],
+) -> Result<String> {
+    let method = method(files, root)?;
+    let declared = workloads(files, root)?;
     let by_id: BTreeMap<&str, &Workload> = declared
         .workload
         .iter()
@@ -948,7 +996,8 @@ pub fn unmethodical(report: &str) -> Vec<Unmethodical> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use crate::fsio::files::Files as _;
+    #[cfg(test)]
     #[test]
     fn tokens_round_up_because_a_partial_token_is_paid_for() {
         assert_eq!(tokens_of(0, 4), 0);
@@ -1120,30 +1169,30 @@ mod tests {
     /// fixture-exists test inverted.
     #[test]
     fn a_fixture_is_staged_with_its_suffix_stripped() {
-        let root = crate::scratch::scratch("tokens-materialize-root");
-        let into = crate::scratch::scratch("tokens-materialize-into");
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("tokens-materialize-root");
+        let into = memory.scratch("tokens-materialize-into");
         let fixtures = root.join("bench/tokens/fixtures");
-        std::fs::create_dir_all(fixtures.join("f/sub")).unwrap();
-        std::fs::write(fixtures.join("f/a.txt.in"), "top").unwrap();
-        std::fs::write(fixtures.join("f/sub/b.txt.in"), "nested").unwrap();
-        let staged = materialize(&root, "f", &into).unwrap();
+        memory.create_dir_all_at(fixtures.join("f/sub")).unwrap();
+        memory.write_at(fixtures.join("f/a.txt.in"), "top").unwrap();
+        memory
+            .write_at(fixtures.join("f/sub/b.txt.in"), "nested")
+            .unwrap();
+        let staged = materialize(&memory, &root, "f", &into).unwrap();
         assert_eq!(staged, into.join("f"));
+        assert_eq!(memory.source_text_at(staged.join("a.txt")).unwrap(), "top");
         assert_eq!(
-            std::fs::read_to_string(staged.join("a.txt")).unwrap(),
-            "top"
-        );
-        assert_eq!(
-            std::fs::read_to_string(staged.join("sub/b.txt")).unwrap(),
+            memory.source_text_at(staged.join("sub/b.txt")).unwrap(),
             "nested"
         );
-        assert!(!staged.join("a.txt.in").exists());
+        assert!(!memory.exists(&staged.join("a.txt.in")));
 
-        let missing = materialize(&root, "absent", &into).unwrap_err();
+        let missing = materialize(&memory, &root, "absent", &into).unwrap_err();
         assert!(missing.to_string().contains("no fixture"), "{missing}");
 
-        std::fs::create_dir_all(fixtures.join("g")).unwrap();
-        std::fs::write(fixtures.join("g/bare.txt"), "x").unwrap();
-        let unsuffixed = materialize(&root, "g", &into).unwrap_err();
+        memory.create_dir_all_at(fixtures.join("g")).unwrap();
+        memory.write_at(fixtures.join("g/bare.txt"), "x").unwrap();
+        let unsuffixed = materialize(&memory, &root, "g", &into).unwrap_err();
         assert!(
             unsuffixed.to_string().contains("missing the .in suffix"),
             "{unsuffixed}"
@@ -1161,7 +1210,13 @@ mod tests {
             "printf ab; exit 5".to_owned(),
             "printf '%s' \"$BATTEN\"; exit 3".to_owned(),
         ];
-        let (output, exit) = run_arm(&dir, &steps, Path::new("/opt/batten")).unwrap();
+        let (output, exit) = run_arm(
+            &crate::run_cache::ParseCache::off(),
+            &dir,
+            &steps,
+            Path::new("/opt/batten"),
+        )
+        .unwrap();
         assert_eq!(String::from_utf8(output).unwrap(), "ab/opt/batten");
         assert_eq!(exit, 3);
     }
@@ -1186,7 +1241,13 @@ mod tests {
              batten = [\"test -d .git && printf git\", \"printf x\"]\n",
         )
         .unwrap();
-        let measured = measure(&root, Path::new("batten"), &scratch).unwrap();
+        let measured = measure(
+            &crate::run_cache::ParseCache::off(),
+            &root,
+            Path::new("batten"),
+            &scratch,
+        )
+        .unwrap();
         let shape: Vec<(&str, Vec<(&str, &Arm)>)> = measured
             .iter()
             .map(|m| {
@@ -1218,11 +1279,12 @@ mod tests {
     /// The method and workloads [`the_table_renders_each_section_and_counts_both_kinds`]
     /// renders: a stated gap, a figure, an unstable arm and a section with no
     /// measured pair.
-    fn render_inputs(root: &Path) {
-        std::fs::create_dir_all(root.join("bench/tokens")).unwrap();
-        std::fs::write(
-            root.join(METHOD),
-            "[tokens]\nbytes_per_token = 4\nbasis = \"four bytes\"\n\
+    fn render_inputs(memory: &batten_fsio::memory::Memory, root: &Path) {
+        memory.create_dir_all_at(root.join("bench/tokens")).unwrap();
+        memory
+            .write_at(
+                root.join(METHOD),
+                "[tokens]\nbytes_per_token = 4\nbasis = \"four bytes\"\n\
              source = \"https://rates.invalid/tokens\"\nretrieved = \"2026-01-01\"\n\
              affects = \"the absolute columns only\"\n\n\
              [price]\nmodel = \"m\"\ninput_fresh = 3.0\ninput_cached_read = 0.3\n\
@@ -1230,11 +1292,12 @@ mod tests {
              retrieved = \"2026-01-02\"\n\n\
              [[not_measured]]\nsubject = \"s\"\nreason = \"r\\nmore\"\n\
              what_is_measured_instead = \"w\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join(WORKLOADS),
-            "[[workload]]\nid = \"gap\"\ncapability = \"cache\"\nquestion = \"q0?\"\n\
+            )
+            .unwrap();
+        memory
+            .write_at(
+                root.join(WORKLOADS),
+                "[[workload]]\nid = \"gap\"\ncapability = \"cache\"\nquestion = \"q0?\"\n\
              not_measured = \"two sessions\"\n\n\
              [[workload]]\nid = \"figure\"\ncapability = \"cap\"\nquestion = \"q?\"\n\
              runs = 2\nbaseline = [\"printf abc\"]\nbaseline_model = \"greps everything\"\n\
@@ -1242,8 +1305,8 @@ mod tests {
              [[workload]]\nid = \"shaky\"\ncapability = \"s\"\nquestion = \"q2?\"\n\
              runs = 3\nbaseline = [\"a\"]\nbatten = [\"b\"]\n\n\
              [[workload]]\nid = \"none\"\ncapability = \"n\"\nquestion = \"q3?\"\n",
-        )
-        .unwrap();
+            )
+            .unwrap();
     }
 
     /// What was measured for [`render_inputs`], plus one id it never declared.
@@ -1282,9 +1345,10 @@ mod tests {
     /// count read from anywhere but its own arm.
     #[test]
     fn the_table_renders_each_section_and_counts_both_kinds() {
-        let root = crate::scratch::scratch("tokens-render");
-        render_inputs(&root);
-        let out = render(&root, &render_measured()).unwrap();
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("tokens-render");
+        render_inputs(&memory, &root);
+        let out = render(&memory, &root, &render_measured()).unwrap();
         assert!(out.starts_with("# Token economics, measured\n\n"), "{out}");
         assert!(
             out.contains(

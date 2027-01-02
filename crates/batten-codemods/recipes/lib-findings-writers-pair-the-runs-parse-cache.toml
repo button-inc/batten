@@ -1,0 +1,22 @@
+requires = "^1.9"
+summary = "The findings writers' callers in lib.rs hand the run's parse cache and the store directory as one pair (AU31), and `register_completion` pairs the cache with the repository it records for"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "findings::record",
+    "findings::record_sequence",
+  ], pair = [
+    "cache",
+    "store_dir",
+  ], at = [
+    0,
+    1,
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "register_completion",
+  ], pair = [
+    "cache",
+    "repo",
+  ] },
+]

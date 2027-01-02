@@ -17,7 +17,8 @@
 //! disagree — and what is left to assert is different in kind:
 //!
 //! * a ROUND TRIP, that the committed bytes are the ones the generator produces,
-//!   which is what makes `mise run schema` the only thing anyone must remember;
+//!   which is what makes `artifacts write --schema schema` the only thing
+//!   anyone must remember;
 //! * the properties the GENERATOR states rather than derives — closedness at each
 //!   object, and that the two surfaces share no key. Neither falls out of the
 //!   derivation, and both are load-bearing: an open object types every unknown
@@ -36,14 +37,15 @@ const NOT_A_FACT: &str = "missing";
 /// The committed bytes for one surface.
 fn committed(name: &str) -> String {
     let path = format!("{}/../../schema/{name}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("cannot read {path}: {why}"))
+    batten::fsio::stream::source_text(&path)
+        .unwrap_or_else(|why| panic!("cannot read {path}: {why}"))
 }
 
 /// The schema directory, so both surfaces are read the same way.
-fn read_schema(name: &str) -> serde_json::Value {
+fn read_schema(name: &str) -> batten_facts::json::Value {
     let path = format!("{}/../../schema/{name}", env!("CARGO_MANIFEST_DIR"));
     let text = committed(name);
-    serde_json::from_str(&text).unwrap_or_else(|why| panic!("{path} is not JSON: {why}"))
+    batten_facts::json::from_str(&text).unwrap_or_else(|why| panic!("{path} is not JSON: {why}"))
 }
 
 /// What `generate schema` writes for a surface: the derivation plus the trailing
@@ -62,7 +64,7 @@ fn the_committed_tree_schema_is_the_one_the_fact_model_derives() {
     assert_eq!(
         committed("policy-input.schema.json"),
         generated(&derived),
-        "schema/policy-input.schema.json differs from the fact model; run `mise run schema`"
+        "schema/policy-input.schema.json differs from the fact model; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
@@ -73,7 +75,7 @@ fn the_committed_call_schema_is_the_one_the_fact_model_derives() {
     assert_eq!(
         committed("policy-call.schema.json"),
         generated(&derived),
-        "schema/policy-call.schema.json differs from the fact model; run `mise run schema`"
+        "schema/policy-call.schema.json differs from the fact model; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
@@ -101,11 +103,11 @@ fn both_derivations_are_byte_stable_across_runs() {
     );
 }
 
-fn schema() -> serde_json::Value {
+fn schema() -> batten_facts::json::Value {
     read_schema("policy-input.schema.json")
 }
 
-fn call_schema() -> serde_json::Value {
+fn call_schema() -> batten_facts::json::Value {
     read_schema("policy-call.schema.json")
 }
 
@@ -113,7 +115,7 @@ fn schema_tree_keys() -> BTreeSet<String> {
     let doc = schema();
     let properties = doc
         .pointer("/properties/tree/properties")
-        .and_then(serde_json::Value::as_object)
+        .and_then(batten_facts::json::Value::as_object)
         .unwrap_or_else(|| panic!("the schema declares /properties/tree/properties"));
     properties.keys().cloned().collect()
 }
@@ -206,7 +208,7 @@ fn the_tree_object_is_closed_so_an_unknown_key_is_an_error() {
     let doc = schema();
     let closed = doc
         .pointer("/properties/tree/additionalProperties")
-        .and_then(serde_json::Value::as_bool);
+        .and_then(batten_facts::json::Value::as_bool);
     assert_eq!(
         closed,
         Some(false),
@@ -223,7 +225,7 @@ fn the_root_is_closed_so_a_hook_surface_path_is_an_error_on_the_tree_surface() {
     let doc = schema();
     let closed = doc
         .get("additionalProperties")
-        .and_then(serde_json::Value::as_bool);
+        .and_then(batten_facts::json::Value::as_bool);
     assert_eq!(
         closed,
         Some(false),
@@ -256,7 +258,7 @@ fn schema_call_fact_keys() -> BTreeSet<String> {
     let doc = call_schema();
     let properties = doc
         .pointer("/properties/facts/properties")
-        .and_then(serde_json::Value::as_object)
+        .and_then(batten_facts::json::Value::as_object)
         .unwrap_or_else(|| panic!("the call schema declares /properties/facts/properties"));
     properties.keys().cloned().collect()
 }
@@ -305,7 +307,9 @@ fn the_call_schema_is_closed_at_the_root_and_at_both_objects() {
         "/properties/call/additionalProperties",
         "/properties/facts/additionalProperties",
     ] {
-        let closed = doc.pointer(pointer).and_then(serde_json::Value::as_bool);
+        let closed = doc
+            .pointer(pointer)
+            .and_then(batten_facts::json::Value::as_bool);
         assert_eq!(
             closed,
             Some(false),

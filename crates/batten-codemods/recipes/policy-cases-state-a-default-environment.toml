@@ -1,0 +1,52 @@
+requires = "^1.22"
+summary = "A `Policy` a case builds states its run's environment beside its harness (CLOUD-2904 AU30): the default, which states nothing"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Policy", after = "harness", field = "env", value = "batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn case() {
+    let policy = Policy {
+        commit: None,
+        harness: Harness::ClaudeCode,
+        shapes: Vec::new(),
+    };
+    let held = Policy {
+        harness,
+        env: cache.env().into_owned(),
+        shapes: Vec::new(),
+    };
+    let promoted = Policy {
+        shapes: graded,
+        ..policy.clone()
+    };
+    let other = Bundle {
+        harness: Harness::ClaudeCode,
+    };
+}
+"""
+after = """
+fn case() {
+    let policy = Policy {
+        commit: None,
+        harness: Harness::ClaudeCode,
+        env: batten_ambient::host::HostEnv::default(),
+        shapes: Vec::new(),
+    };
+    let held = Policy {
+        harness,
+        env: cache.env().into_owned(),
+        shapes: Vec::new(),
+    };
+    let promoted = Policy {
+        shapes: graded,
+        ..policy.clone()
+    };
+    let other = Bundle {
+        harness: Harness::ClaudeCode,
+    };
+}
+"""

@@ -1,0 +1,85 @@
+requires = "^1.22"
+summary = "Callers of the override store in other modules hand the run's environment: the override verbs, the hook's admission readers and the inputs digest from their cache, the owner-answer check from its own parameter (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = [
+  "crates/batten/src/admission.rs",
+  "crates/batten/tests/it/override_owner.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "admission::store_dir",
+    "admission::record_path",
+    "admission::issue",
+    "admission::consume",
+    "admission::holds_any",
+    "admission::load",
+    "admission::issued_at",
+    "admission::chain_head",
+    "admission::admitted",
+    "admission::admitted_path",
+    "batten::admission::store_dir",
+    "batten::admission::record_path",
+    "batten::admission::issue",
+    "batten::admission::consume",
+    "batten::admission::load",
+    "batten::admission::chain_head",
+    "owner_answered",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "admission::issued_at",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "owner_answered",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "admission::store_dir",
+    "admission::issue",
+    "admission::consume",
+    "admission::holds_any",
+    "admission::load",
+    "admission::chain_head",
+    "admission::admitted",
+    "admission::admitted_path",
+    "owner_answered",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "run_override_spend",
+    "run_override_request",
+    "admit_mediated",
+    "write_admitted",
+    "apply_admissions",
+    "tree_inputs_digest",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn owner_answered(root: &Path, admission: &str) -> bool {
+    let note = "crate::admission::issued_at(root, admission)";
+    crate::admission::issued_at(root, admission).is_some()
+}
+fn run_override_spend(cache: &crate::run_cache::ParseCache, root: &Path, admission: &str) -> bool {
+    owner_answered(root, admission) && crate::admission::load(root, admission).is_some()
+}
+fn elsewhere(root: &Path, admission: &str) -> bool {
+    crate::admission::load(root, admission).is_some()
+}
+"""
+after = """
+fn owner_answered(env: &batten_ambient::host::HostEnv, root: &Path, admission: &str) -> bool {
+    let note = "crate::admission::issued_at(root, admission)";
+    crate::admission::issued_at(env, root, admission).is_some()
+}
+fn run_override_spend(cache: &crate::run_cache::ParseCache, root: &Path, admission: &str) -> bool {
+    owner_answered(&cache.env(), root, admission) && crate::admission::load(&cache.env(), root, admission).is_some()
+}
+fn elsewhere(root: &Path, admission: &str) -> bool {
+    crate::admission::load(&batten_ambient::host::current().unwrap_or_default(), root, admission).is_some()
+}
+"""

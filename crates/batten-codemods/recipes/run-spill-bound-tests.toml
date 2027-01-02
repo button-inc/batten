@@ -1,0 +1,37 @@
+requires = "^1.2"
+summary = "every integration case's tree-run options carry the engine's default spill bound, spelled through the engine crate (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/tests/it/"]
+steps = [
+  { primitive = "remove-struct-field", ty = "RunOptions", field = "spill_bound" },
+  { primitive = "add-struct-field", ty = "RunOptions", after = "keyed_bases", field = "spill_bound", value = "batten::capture::DEFAULT_RESULT_MAX_TOKENS" },
+]
+fixtures = [
+  { before = """
+// RunOptions { keyed_bases: &[] }
+fn f() {
+    let s = "RunOptions { keyed_bases: &[] }";
+    let o = Other {
+        keyed_bases: &[],
+    };
+    let r = batten::rules::RunOptions {
+        keyed_bases: &[],
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+        half: None,
+    };
+}
+""", after = """
+// RunOptions { keyed_bases: &[] }
+fn f() {
+    let s = "RunOptions { keyed_bases: &[] }";
+    let o = Other {
+        keyed_bases: &[],
+    };
+    let r = batten::rules::RunOptions {
+        keyed_bases: &[],
+        spill_bound: batten::capture::DEFAULT_RESULT_MAX_TOKENS,
+        half: None,
+    };
+}
+""" },
+]

@@ -1,0 +1,45 @@
+requires = "^1.18"
+summary = "The facts cache's readers five steps out (doctor's unminted facts, a rule's counted run and reference run, its external facts, traversal walk and derived reading) take where the run keeps its unit stores (AU31)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "unminted_facts",
+    "run_rule_counted",
+    "reference_rule_counted",
+    "external_facts",
+    "super::external_facts",
+    "walk_traversals",
+    "derive_one",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn walk_traversals(fs: &dyn Files, root: &Path) -> Vec<Read> {
+    let note = "derive_one(fs, root)"; // a decoy in a string
+    derive_one(fs, root).into_iter().chain(other::derive_one(fs, root)).collect()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn walks() {
+        // walk_traversals(fs, root) in a comment
+        let _ = super::external_facts(&Disk, Path::new("."));
+    }
+}
+"""
+after = """
+fn walk_traversals(stores: &dyn batten_facts::unit_store::Stores, fs: &dyn Files, root: &Path) -> Vec<Read> {
+    let note = "derive_one(fs, root)"; // a decoy in a string
+    derive_one(stores, fs, root).into_iter().chain(other::derive_one(fs, root)).collect()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn walks() {
+        // walk_traversals(fs, root) in a comment
+        let _ = super::external_facts(&batten_facts::unit_store::OnDisk, &Disk, Path::new("."));
+    }
+}
+"""

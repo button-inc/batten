@@ -64,7 +64,7 @@ assigned contains [path, index, line, name] if {
 	# GROUP 2, because `awk-v-assignment` carries a left-boundary group ahead of
 	# the name (review of #928): without it `-v` matched inside `--verbose=1` and
 	# the capture was `erbose`. The row's own comment states the coupling.
-	name := capture[2]
+	name = capture[2]
 }
 
 # The identifier a fragment starts with, or undefined where it starts with
@@ -177,6 +177,6 @@ test_a_line_that_never_reaches_awk_is_not_judged if {
 	count(violation) == 0 with input as scan("grep -v re && echo '$0 ~ re'")
 }
 
-#MUTANT-SUITE crates/batten/tests/it/awk_regex.rs
-#MUTANT awk-regex-position-unread|s@in_regex_position(line, name)$@true@|a_value_compared_with_equals_is_fine_over_the_binary
-#MUTANT awk-regex-prefix-unread|s@leading(part) == name@startswith(trim_space(part), name)@|a_name_that_prefixes_another_is_not_confused_for_it
+#MUTANT-SUITE policy:policy/awk-regex.rego
+#MUTANT awk-regex-position-unread|s@in_regex_position(line, name)$@true@|test_a_value_compared_with_equals_is_fine
+#MUTANT awk-regex-prefix-unread|s@leading(part) == name@startswith(trim_space(part), name)@|test_a_name_that_prefixes_another_is_not_confused_for_it

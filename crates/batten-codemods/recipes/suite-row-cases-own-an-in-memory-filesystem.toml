@@ -1,0 +1,64 @@
+requires = "^1.29"
+summary = "The suite-row cases own an in-memory filesystem the run carries (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-mutate-later-suite-{}-{:?}", std::process::id(), std::thread::current().id()))', to = 'memory.scratch("mutate-later-suite")', within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ] },
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("batten-mutate-own-suite-{}-{:?}", std::process::id(), std::thread::current().id()))', to = 'memory.scratch("mutate-own-suite")', within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ] },
+  { primitive = "drop-call-statements", functions = [
+    "std::fs::remove_dir_all",
+  ], within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ] },
+  { primitive = "respell-expression", from = "&crate::run_cache::ParseCache::off()", to = "&crate::run_cache::ParseCache::off().with_files(memory.clone())", within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_later_unrecognized_suite_costs_only_the_rows_under_it",
+    "each_preset_module_row_runs_under_its_own_declared_suite",
+  ], statement = "let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());" },
+]
+
+[[fixtures]]
+before = """
+fn a_later_unrecognized_suite_costs_only_the_rows_under_it() {
+    std::fs::write(root.join("a"), "std::fs::write(x)").unwrap();
+    resolve(&crate::run_cache::ParseCache::off(), &root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn another_case() {
+    std::fs::write(root.join("a"), "b").unwrap();
+}
+"""
+after = """
+fn a_later_unrecognized_suite_costs_only_the_rows_under_it() {
+    let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+    memory.write_at(root.join("a"), "std::fs::write(x)").unwrap();
+    resolve(&crate::run_cache::ParseCache::off().with_files(memory.clone()), &root);
+}
+
+fn another_case() {
+    std::fs::write(root.join("a"), "b").unwrap();
+}
+"""

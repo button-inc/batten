@@ -1,0 +1,64 @@
+requires = "^1.23"
+summary = "Today's date, which a waiver's and a secret custody's expiry and a doctor record are judged against, is the run's clock (CLOUD-2904 AU30): `waiver::today` takes it, holders of the run's cache hand `&cache.clock()`, a case its own"
+edition = "2024"
+roots = [
+  "crates/batten/src/waiver.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/secrets.rs",
+  "crates/batten/src/doctor.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "today",
+    "waiver::today",
+    "crate::waiver::today",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "clock", test_arg = "&batten_ambient::clock::Clock::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "waiver::today",
+    "crate::waiver::today",
+  ], from = [
+    "clock",
+  ], to = "&cache.clock()", within = [
+    "run_baseline",
+    "reconcile_secret_custody",
+    "scan",
+    "record_gap",
+    "record_permission_event",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn today() -> Result<Date> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    Ok(Date::from_unix_seconds(since.as_secs()))
+}
+fn record_gap(cache: &ParseCache, root: &Path) {
+    let note = "waiver::today()";
+    append(root, crate::waiver::today());
+}
+fn unrelated() {
+    let today = other::today();
+}
+#[test]
+fn a_case() {
+    let today = crate::waiver::today().expect("a clock");
+}
+"""
+after = """
+pub fn today(clock: &batten_ambient::clock::Clock) -> Result<Date> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    Ok(Date::from_unix_seconds(since.as_secs()))
+}
+fn record_gap(cache: &ParseCache, root: &Path) {
+    let note = "waiver::today()";
+    append(root, crate::waiver::today(&cache.clock()));
+}
+fn unrelated() {
+    let today = other::today();
+}
+#[test]
+fn a_case() {
+    let today = crate::waiver::today(&batten_ambient::clock::Clock::default()).expect("a clock");
+}
+"""

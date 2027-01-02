@@ -1,0 +1,11 @@
+requires = "^1.16"
+summary = "Where a run's authority stands is asked of the run's filesystem, never the disk directly (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "anchor",
+    "mint_root",
+    "board_authority",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "cache.files()" },
+]

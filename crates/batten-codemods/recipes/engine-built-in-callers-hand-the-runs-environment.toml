@@ -1,0 +1,67 @@
+requires = "^1.22"
+summary = "Callers of the engine's pin check hand the run's environment: a config parse from its cache, a step's pin refusal from the environment `checked` holds through its cache (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+skip = ["crates/batten/src/engine.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::engine::check",
+    "engine::check",
+    "pin_refusal",
+    "super::pin_refusal",
+    "pin_moved_under_at",
+    "super::pin_moved_under_at",
+    "pin_moved_under",
+    "super::pin_moved_under",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::engine::check",
+    "pin_refusal",
+    "pin_moved_under_at",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "pin_refusal",
+    "pin_moved_under_at",
+    "pin_moved_under",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::engine::check",
+    "pin_moved_under",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "parse_shared",
+    "warm_parse",
+    "checked",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn pin_refusal(text: &str, source: &str) -> Option<String> {
+    let note = "crate::engine::check(text, source)";
+    crate::engine::check(text, source).err()
+}
+fn parse_shared(cache: &ParseCache, text: &str, source: &str) -> Result<()> {
+    crate::engine::check(text, source)
+}
+fn elsewhere(text: &str, source: &str) -> Result<()> {
+    crate::engine::check(text, source)
+}
+"""
+after = """
+fn pin_refusal(env: &batten_ambient::host::HostEnv, text: &str, source: &str) -> Option<String> {
+    let note = "crate::engine::check(text, source)";
+    crate::engine::check(env, text, source).err()
+}
+fn parse_shared(cache: &ParseCache, text: &str, source: &str) -> Result<()> {
+    crate::engine::check(&cache.env(), text, source)
+}
+fn elsewhere(text: &str, source: &str) -> Result<()> {
+    crate::engine::check(&batten_ambient::host::current().unwrap_or_default(), text, source)
+}
+"""

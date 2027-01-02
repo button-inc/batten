@@ -1,0 +1,37 @@
+requires = "^1.28"
+summary = "The disk readers of admission.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/admission.rs",
+]
+bases = [
+  { under = "crates/batten/src/admission.rs", base = "" },
+  { under = "", base = "admission::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}lock",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}lock",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+]
+fixtures = [
+  { before = """
+fn lock(root: &Path) {
+    let s = "lock(root)";
+    lock(root);
+    other::lock(root);
+}
+""", after = """
+fn lock(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "lock(root)";
+    lock(files, root);
+    other::lock(root);
+}
+""" },
+]

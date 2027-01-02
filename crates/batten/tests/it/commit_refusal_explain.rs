@@ -17,7 +17,7 @@ use crate::common;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, batten, stderr, stdout, write};
+use common::{Fixture, stderr, stdout, write};
 
 /// Both engine tables, one version line: the commit convention from
 /// `commit.rs`'s fixture and the attribution policy from `attribution.rs`'s.
@@ -48,11 +48,8 @@ fn fixture(name: &str) -> PathBuf {
 /// Run `<verb> check --message` over `body`, asserting the policy verdict.
 fn refused(dir: &Path, verb: &str, body: &str) -> String {
     write(dir, "msg", body);
-    let out = batten()
-        .args([verb, "check", "--message", "msg"])
-        .current_dir(dir)
-        .output()
-        .expect("run batten");
+    let out =
+        crate::common::run_in_output(dir, [verb, "check", "--message", "msg"]).expect("run batten");
     assert_eq!(out.status.code(), Some(2), "{verb}: {}", stdout(&out));
     stdout(&out)
 }
@@ -60,7 +57,7 @@ fn refused(dir: &Path, verb: &str, body: &str) -> String {
 #[test]
 fn a_refused_commit_msg_line_names_a_class_policy_explain_resolves() {
     let dir = fixture("commit-refusal-explain");
-    let registry: Vec<String> = batten::verdict::vendored()
+    let registry: Vec<String> = batten::config_check::verdict::vendored()
         .into_iter()
         .map(|row| row.id)
         .collect();
@@ -90,11 +87,8 @@ fn a_refused_commit_msg_line_names_a_class_policy_explain_resolves() {
         assert_eq!(carried, BTreeSet::from([class]), "{verb}: {line}");
         assert!(line.contains(pointer), "{verb}: {line}");
 
-        let explained = batten()
-            .args(["policy", "explain", class])
-            .current_dir(&dir)
-            .output()
-            .expect("run batten");
+        let explained =
+            crate::common::run_in_output(&dir, ["policy", "explain", class]).expect("run batten");
         assert_eq!(explained.status.code(), Some(0), "{class}");
         assert!(!stdout(&explained).trim().is_empty(), "{class}");
     }

@@ -1,0 +1,30 @@
+requires = "^1.18"
+summary = "The two `mutate/schema.rs` cases the disk set's full path pushed past clippy's length limit spell it through the tests module's import (`OnDisk`)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "batten_facts::unit_store::OnDisk", to = "OnDisk", within = [
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry() {
+    let note = "batten_facts::unit_store::OnDisk"; // a decoy in a string
+    seal_leftovers(&batten_facts::unit_store::OnDisk, &bare).unwrap();
+}
+fn other() {
+    seal_leftovers(&batten_facts::unit_store::OnDisk, &bare).unwrap();
+}
+"""
+after = """
+fn a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry() {
+    let note = "batten_facts::unit_store::OnDisk"; // a decoy in a string
+    seal_leftovers(&OnDisk, &bare).unwrap();
+}
+fn other() {
+    seal_leftovers(&batten_facts::unit_store::OnDisk, &bare).unwrap();
+}
+"""

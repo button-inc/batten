@@ -69,7 +69,8 @@ fn the_generated_fixture_is_a_tree_the_engine_accepts() {
     // disagree about exactly the thing this asserts.
     let root = Fixture::new("perf-acquire-fixture").git().build();
     let tree = root.join("swept");
-    batten::perf::sweep_fixture(&tree, 4).expect("the sweep's own fixture builder");
+    batten::perf::sweep_fixture(&batten_fsio::disk::Disk, &tree, 4)
+        .expect("the sweep's own fixture builder");
 
     let output = run(&tree, &["check"]);
     assert!(
@@ -99,7 +100,8 @@ fn the_generated_fixture_is_a_tree_the_engine_accepts() {
 fn the_swept_row_reads_the_documents_it_declares() {
     let root = Fixture::new("perf-acquire-registered").git().build();
     let tree = root.join("swept");
-    batten::perf::sweep_fixture(&tree, 4).expect("the sweep's own fixture builder");
+    batten::perf::sweep_fixture(&batten_fsio::disk::Disk, &tree, 4)
+        .expect("the sweep's own fixture builder");
     std::fs::write(tree.join("config2.toml"), "quiet = true\nstray = true\n")
         .expect("seed the sentinel the module fires on");
 
@@ -130,10 +132,11 @@ fn the_fixture_declares_exactly_the_documents_it_was_asked_for() {
     // pricing a module compile and an evaluation at every step.
     let root = Fixture::new("perf-acquire-shape").git().build();
     let tree = root.join("swept");
-    batten::perf::sweep_fixture(&tree, 3).expect("the sweep's own fixture builder");
+    batten::perf::sweep_fixture(&batten_fsio::disk::Disk, &tree, 3)
+        .expect("the sweep's own fixture builder");
 
     let authority =
-        std::fs::read_to_string(tree.join("batten.toml")).expect("the fixture authority");
+        batten::fsio::stream::source_text(tree.join("batten.toml")).expect("the fixture authority");
     assert_eq!(authority.matches("[[rule]]").count(), 1, "{authority}");
     assert!(
         authority.contains(r#"documents = ["config0.toml", "config1.toml", "config2.toml"]"#),
@@ -151,10 +154,11 @@ fn the_floor_arm_carries_neither_a_rule_nor_the_verdict_it_would_raise() {
     // it would fail the load outright and time nothing at all.
     let root = Fixture::new("perf-acquire-floor").git().build();
     let tree = root.join("swept");
-    batten::perf::sweep_fixture(&tree, 0).expect("the sweep's own fixture builder");
+    batten::perf::sweep_fixture(&batten_fsio::disk::Disk, &tree, 0)
+        .expect("the sweep's own fixture builder");
 
     let authority =
-        std::fs::read_to_string(tree.join("batten.toml")).expect("the fixture authority");
+        batten::fsio::stream::source_text(tree.join("batten.toml")).expect("the fixture authority");
     assert!(!authority.contains("[[rule]]"), "{authority}");
     assert!(
         !authority.contains("acquisition bench probe"),

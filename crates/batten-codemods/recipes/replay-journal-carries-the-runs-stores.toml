@@ -1,0 +1,38 @@
+requires = "^1.18"
+summary = "The replay journal carries where the run keeps its unit stores (AU31), so its store opens through them, never the process-wide `open_shared`; cases build it over the disk set until they own an in-memory one"
+edition = "2024"
+roots = ["crates/batten/src/replay.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Journal", after = "dir", field = "stores", value = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn journal(name: &str) -> Journal {
+    let note = "Journal { dir }"; // a decoy in a string
+    Journal {
+        dir: PathBuf::from(name),
+        base: String::new(),
+    }
+}
+fn other() -> Other {
+    Other {
+        dir: PathBuf::new(),
+    }
+}
+"""
+after = """
+fn journal(name: &str) -> Journal {
+    let note = "Journal { dir }"; // a decoy in a string
+    Journal {
+        dir: PathBuf::from(name),
+        stores: &batten_facts::unit_store::OnDisk,
+        base: String::new(),
+    }
+}
+fn other() -> Other {
+    Other {
+        dir: PathBuf::new(),
+    }
+}
+"""

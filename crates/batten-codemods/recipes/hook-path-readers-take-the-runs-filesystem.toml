@@ -1,0 +1,90 @@
+requires = "^1.28"
+summary = "The hook resolves a call's paths on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+]
+bases = [
+  { under = "crates/batten/src/hook.rs", base = "" },
+  { under = "", base = "hook::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}relative_to",
+    "{base}outside_repository",
+    "{base}written",
+    "{base}names_a_repository_path",
+    "{base}protects",
+    "{base}protected_mutation",
+    "{base}protected_in_text",
+    "{base}substitution_decision",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "method-to-call", methods = [
+    "canonicalize",
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_link",
+  ], to = "files.read_link", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}relative_to",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn protects(root: &Path) -> bool {
+    let s = "protects(root)";
+    protects(root) && other::protects(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""", after = """
+fn protects(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let s = "protects(root)";
+    protects(files, root) && other::protects(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""" },
+]

@@ -11,7 +11,7 @@
 //!
 //! # Two planes, and this is the observability one
 //!
-//! A gate's *verdict* is a computable predicate, never a model judgement
+//! A gate's *verdict* is a computable predicate, never a gated-model judgement
 //! (CLOUD-93 / CLOUD-131). Recording **who called** — which model, through which
 //! harness, in which session — is provenance, not judgement. Nothing here
 //! participates in any verdict; the record is written after one is reached.
@@ -43,8 +43,8 @@
 //!
 //! §6 requires the same input to render the same bytes, and a record carries a
 //! timestamp. Both hold because the timestamp is an **input**: [`RecordedAt`] is
-//! threaded in as data and [`RecordedAt::now`] is the one clock read, the way
-//! [`crate::waiver::today`] stands in front of every waiver predicate. Same
+//! threaded in as data, read by the caller from the run's clock, the way
+//! [`crate::waiver::today`] takes it in front of every waiver predicate. Same
 //! inputs, same bytes — including the clock reading.
 //!
 //! # Append-only, and one definition of it
@@ -69,6 +69,8 @@
 //! CLOUD-134: it needs an embedding source and a leakage review of what the
 //! vector encodes. v1 records a pointer and a byte count.
 
+use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -158,7 +160,7 @@ impl<'de> Deserialize<'de> for Provenance {
 /// Who made the mediated call: which model, through which harness, in which
 /// session.
 ///
-/// A hook caller passes [`crate::hook::Harness::as_str`] for `harness`. This
+/// A hook caller passes [`crate::config_model::Harness::as_str`] for `harness`. This
 /// module imports nothing from [`crate::hook`] on purpose — a decision can also
 /// come from a gate no harness invoked, where the honest answer is
 /// [`Provenance::Unknown`] rather than a harness token invented to fill a field.
@@ -390,21 +392,6 @@ impl RecordedAt {
     pub const fn unix_seconds(self) -> u64 {
         self.0
     }
-
-    /// The one clock read in this module, at the boundary rather than in
-    /// anything that renders bytes — [`crate::waiver::today`]'s idiom.
-    ///
-    /// A clock before the Unix epoch yields `0` rather than an error: unlike a
-    /// waiver's expiry, nothing here *decides* on the value, so a nonsense clock
-    /// costs a misdated record and must not cost the record itself.
-    #[must_use]
-    pub fn now() -> Self {
-        RecordedAt(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
-        )
-    }
 }
 
 /// One guard-decision telemetry event.
@@ -453,13 +440,16 @@ impl DecisionRecord {
     /// Returns an error only if serialization fails, which for this shape means
     /// an internal failure rather than bad input.
     pub fn to_line(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
+        Ok(batten_facts::json::to_string(self)?)
     }
 }
 
 /// The directory decision records live in, under the repository's state root.
-fn decisions_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(state::repo_state_dir(repo_root)?.join(DECISIONS_DIR))
+fn decisions_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
+    Ok(
+        state::repo_state_dir_in(env, &crate::git::state_checkout(env, repo_root))?
+            .join(DECISIONS_DIR),
+    )
 }
 
 /// Append `record` to this worktree's shard, fsynced before returning.
@@ -475,13 +465,21 @@ fn decisions_dir(repo_root: &Path) -> Result<PathBuf> {
 /// Returns an error when the state root cannot be resolved, or the shard cannot
 /// be created, written or synced. Never a silent skip — a decision record that
 /// quietly did not happen is indistinguishable from a decision nobody took.
-pub fn append(repo_root: &Path, worktree: &Path, record: &DecisionRecord) -> Result<()> {
-    let dir = decisions_dir(repo_root)?;
-    std::fs::create_dir_all(&dir)
+pub fn append(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    worktree: &Path,
+    record: &DecisionRecord,
+) -> Result<()> {
+    let dir = decisions_dir(env, repo_root)?;
+    files
+        .create_dir_all_at(&dir)
         .with_context(|| format!("create the decision log {}", dir.display()))?;
     let path = dir.join(format!("{}.jsonl", journal::shard_id(worktree)));
     // Persist before emit: a record a consumer has been shown is already on disk.
-    crate::durable::append(&path, &record.to_line()?)
+    files
+        .append(&path, &record.to_line()?)
         .with_context(|| format!("append to the decision shard {}", path.display()))
 }
 
@@ -533,7 +531,12 @@ pub struct Attribution {
 ///
 /// Returns an error when the state root cannot be resolved or a shard cannot be
 /// read — never for an absent log, which is an empty one.
-pub fn attribution_for(repo_root: &Path, commit: &str) -> Result<Vec<Attribution>> {
+pub fn attribution_for(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    commit: &str,
+) -> Result<Vec<Attribution>> {
     // Keyed on the tokens and holding the record's OWN `Caller`, never one
     // rebuilt from those tokens: `Provenance::from_host` degrades empty and
     // whitespace, and it is `Provenance`'s `Deserialize` that maps the `unknown`
@@ -543,7 +546,7 @@ pub fn attribution_for(repo_root: &Path, commit: &str) -> Result<Vec<Attribution
     // distinction this row exists to keep.
     let mut counted: std::collections::BTreeMap<(String, String, String, bool), (Caller, usize)> =
         std::collections::BTreeMap::new();
-    for record in load_all(repo_root)? {
+    for record in load_all(files, env, repo_root)? {
         if record.anchor.commit != commit {
             continue;
         }
@@ -578,9 +581,13 @@ pub fn attribution_for(repo_root: &Path, commit: &str) -> Result<Vec<Attribution
 ///
 /// Returns an error when the state root cannot be resolved or a shard cannot be
 /// read. An absent log is an empty one, which is the ordinary first-read case.
-pub fn load_all(repo_root: &Path) -> Result<Vec<DecisionRecord>> {
-    let dir = decisions_dir(repo_root)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
+pub fn load_all(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+) -> Result<Vec<DecisionRecord>> {
+    let dir = decisions_dir(env, repo_root)?;
+    let Ok(entries) = files.read_dir_at(&dir) else {
         return Ok(Vec::new());
     };
     let mut paths: Vec<PathBuf> = entries
@@ -594,12 +601,11 @@ pub fn load_all(repo_root: &Path) -> Result<Vec<DecisionRecord>> {
 
     let mut all = Vec::new();
     for path in paths {
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("read the decision shard {}", path.display()))?;
-        all.extend(
-            text.lines()
-                .filter_map(|line| serde_json::from_str::<DecisionRecord>(line).ok()),
-        );
+        let read = || format!("read the decision shard {}", path.display());
+        for line in files.lines_at(&path).with_context(read)? {
+            let line = line.with_context(read)?;
+            all.extend(batten_facts::json::from_str::<DecisionRecord>(&line).ok());
+        }
     }
     Ok(all)
 }
@@ -624,14 +630,19 @@ pub fn verify_append_only(previous: &str, current: &str) -> Option<usize> {
 /// # Errors
 ///
 /// Returns an error when the state root cannot be resolved.
-pub fn shard_path(repo_root: &Path, worktree: &Path) -> Result<PathBuf> {
-    Ok(decisions_dir(repo_root)?.join(format!("{}.jsonl", journal::shard_id(worktree))))
+pub fn shard_path(
+    env: &batten_ambient::host::HostEnv,
+    repo_root: &Path,
+    worktree: &Path,
+) -> Result<PathBuf> {
+    Ok(decisions_dir(env, repo_root)?.join(format!("{}.jsonl", journal::shard_id(worktree))))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::identity::{FindingKind, SpanNormalization, code_fingerprint};
 
     fn record() -> DecisionRecord {
@@ -655,6 +666,26 @@ mod tests {
             context: ContextPointer::digest(crate::identity::context_fingerprint(b"ctx"), 3),
             caller: Caller::from_host(Some("some-model"), Some("claude-code"), Some("s-1")),
         }
+    }
+
+    /// THE DECISION LOG IS UNDER THE RUN'S STATE ROOT (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `decisions_dir` placing the log under the process's state root
+    /// instead of the environment it is handed — a run stating its own data
+    /// home then appends to another run's log.
+    #[test]
+    fn the_decision_log_is_under_the_runs_state_root() {
+        let repo = crate::scratch::scratch("decision-log-state-root");
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let run = batten_ambient::host::HostEnv::default()
+            .sealed()
+            .set("XDG_DATA_HOME", "/run/data");
+        let shard = shard_path(&run, &repo, &repo).unwrap();
+        assert!(
+            shard.starts_with("/run/data"),
+            "the log is under the run's state root: {}",
+            shard.display()
+        );
     }
 
     #[test]
@@ -792,7 +823,7 @@ mod tests {
         let original = record();
         let line = original.to_line().unwrap();
         assert_eq!(
-            serde_json::from_str::<DecisionRecord>(&line).unwrap(),
+            batten_facts::json::from_str::<DecisionRecord>(&line).unwrap(),
             original
         );
     }
@@ -804,7 +835,7 @@ mod tests {
         let line = original.to_line().unwrap();
         assert!(line.contains(UNKNOWN));
         assert_eq!(
-            serde_json::from_str::<DecisionRecord>(&line).unwrap(),
+            batten_facts::json::from_str::<DecisionRecord>(&line).unwrap(),
             original
         );
     }
@@ -843,14 +874,36 @@ mod tests {
         let mut elsewhere = record();
         elsewhere.anchor.commit = "2".repeat(40);
         for one in [record(), record(), elsewhere] {
-            append(&repo, &repo, &one).unwrap();
+            append(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &repo,
+                &repo,
+                &one,
+            )
+            .unwrap();
         }
-        let shard = shard_path(&repo, &repo).unwrap();
+        let shard = shard_path(&batten_ambient::host::HostEnv::default(), &repo, &repo).unwrap();
         assert!(shard.is_file(), "{}", shard.display());
         let stray = shard.with_extension("txt");
         std::fs::write(&stray, format!("{}\n", record().to_line().unwrap())).unwrap();
-        assert_eq!(load_all(&repo).unwrap().len(), 3);
-        let rows = attribution_for(&repo, &"1".repeat(40)).unwrap();
+        assert_eq!(
+            load_all(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &repo
+            )
+            .unwrap()
+            .len(),
+            3
+        );
+        let rows = attribution_for(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo,
+            &"1".repeat(40),
+        )
+        .unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].records, 2);
         assert_eq!(rows[0].caller, record().caller);

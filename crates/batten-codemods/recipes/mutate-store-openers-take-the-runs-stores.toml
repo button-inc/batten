@@ -1,0 +1,67 @@
+requires = "^1.18"
+summary = "The mutation sweep's unit-store openers (reach records `units_for`, dependency passes `pass_store`, row verdicts `row_store`) take where the run keeps its unit stores (AU31): a read asks the set whether a store is held, and an open goes through the set, never the process-wide `open_shared`"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/stable.rs",
+  "crates/batten/src/mutate.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "units_for",
+    "super::schema::units_for",
+    "pass_store",
+    "row_store",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "method-to-call", methods = [
+    "is_file",
+  ], to = "stores.", within = [
+    "units_for",
+    "pass_store",
+    "row_store",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_facts::unit_store::open_shared",
+  ], to = "stores.open", within = [
+    "units_for",
+    "pass_store",
+    "row_store",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn pass_store(state: &Path, create: bool) -> Option<Arc<Units>> {
+    let store = pass_home(state).join(REACH_FILE);
+    if !create && !store.is_file() {
+        return None;
+    }
+    let note = "store.is_file() and open_shared(&store)"; // a decoy in a string
+    batten_facts::unit_store::open_shared(&store).ok()
+}
+fn passed(state: &Path, key: &str) -> bool {
+    pass_store(state, false).is_some()
+}
+fn pass_home_exists(state: &Path) -> bool {
+    // pass_store(state, false) in a comment
+    state.is_file() && x::batten_facts::unit_store::open_shared(state).is_ok()
+}
+"""
+after = """
+fn pass_store(stores: &dyn batten_facts::unit_store::Stores, state: &Path, create: bool) -> Option<Arc<Units>> {
+    let store = pass_home(state).join(REACH_FILE);
+    if !create && !stores.is_file(&store) {
+        return None;
+    }
+    let note = "store.is_file() and open_shared(&store)"; // a decoy in a string
+    stores.open(&store).ok()
+}
+fn passed(state: &Path, key: &str) -> bool {
+    pass_store(stores, state, false).is_some()
+}
+fn pass_home_exists(state: &Path) -> bool {
+    // pass_store(state, false) in a comment
+    state.is_file() && x::batten_facts::unit_store::open_shared(state).is_ok()
+}
+"""

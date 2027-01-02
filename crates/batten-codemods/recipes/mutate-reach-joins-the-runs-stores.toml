@@ -1,0 +1,37 @@
+requires = "^1.18"
+summary = "The reach recorder and runner (`record_reach`, `reached`) take the run's unit stores inside the tuple they already take with the run's suite (AU31), under clippy's argument limit; only `mutate/schema.rs`, where `reached` names the sweep's own function"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "join-tuple-argument", functions = [
+    "record_reach",
+    "reached",
+  ], first = "stores" },
+]
+
+[[fixtures]]
+before = """
+fn reached(
+    stores: &dyn batten_facts::unit_store::Stores,
+    (run_suite, root): (&RunSuite, &Sources),
+    mutants: &[Listed],
+) -> usize {
+    let note = "reached(stores, (run_suite, root), mutants)"; // a decoy in a string
+    mutants.len()
+}
+fn build(stores: &dyn Stores, run_suite: &RunSuite, root: &Sources) -> usize {
+    reached(stores, (run_suite, root), &[]) + other::reached(stores, (run_suite, root), &[])
+}
+"""
+after = """
+fn reached(
+    (stores, run_suite, root): (&dyn batten_facts::unit_store::Stores, &RunSuite, &Sources),
+    mutants: &[Listed],
+) -> usize {
+    let note = "reached(stores, (run_suite, root), mutants)"; // a decoy in a string
+    mutants.len()
+}
+fn build(stores: &dyn Stores, run_suite: &RunSuite, root: &Sources) -> usize {
+    reached((stores, run_suite, root), &[]) + other::reached(stores, (run_suite, root), &[])
+}
+"""

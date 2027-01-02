@@ -1,0 +1,5 @@
+---
+source: crates/batten/tests/it/receipt_conformance.rs
+expression: recorded
+---
+counted, never armed at its first visit: held by `armed_lap_stop::n1`

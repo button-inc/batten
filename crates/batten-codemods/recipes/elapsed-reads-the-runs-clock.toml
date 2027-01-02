@@ -1,0 +1,62 @@
+requires = "^1.22"
+summary = "An elapsed time measured inside a holder of the run's cache or collect settings is measured on the run's clock (CLOUD-2904 AU30): `Instant::now()` becomes `cache.clock().mark()` or `settings.clock.mark()`, and the `Mark` it hands out answers `.elapsed()` as the `Instant` did; only readers whose mark never leaves the function"
+edition = "2024"
+roots = [
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/handler.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/collect.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::time::Instant::now",
+    "Instant::now",
+  ], to = "cache.clock().mark", within = [
+    "config_load",
+    "run_perf_latency",
+    "run_land_verify_seen",
+    "sweep_shard",
+    "verify_raced",
+    "dispatch_writing",
+    "check",
+    "run_step_once",
+    "archive_timed",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::time::Instant::now",
+    "Instant::now",
+  ], to = "settings.clock.mark", within = [
+    "collect_toward_max_in",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn check(cache: &ParseCache, root: &Path) {
+    let note = "std::time::Instant::now()";
+    let keying = std::time::Instant::now();
+    let took = keying.elapsed();
+}
+fn collect_toward_max_in(settings: &Settings, repo: &Path) {
+    let started = Instant::now();
+}
+fn unrelated() {
+    let elsewhere = std::time::Instant::now();
+}
+"""
+after = """
+fn check(cache: &ParseCache, root: &Path) {
+    let note = "std::time::Instant::now()";
+    let keying = cache.clock().mark();
+    let took = keying.elapsed();
+}
+fn collect_toward_max_in(settings: &Settings, repo: &Path) {
+    let started = settings.clock.mark();
+}
+fn unrelated() {
+    let elsewhere = std::time::Instant::now();
+}
+"""

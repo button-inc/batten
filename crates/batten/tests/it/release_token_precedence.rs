@@ -41,6 +41,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 /// `GITHUB_TOKEN` as `mise env` resolves it at the repository root, under an
 /// environment holding only the pairs given.
@@ -49,11 +50,7 @@ use crate::common;
 /// input and cannot pass from a value the host happened to export — the failure
 /// mode that let the CI arm go unmeasured in the first place.
 fn resolved(pairs: &[(&str, &str)]) -> Option<String> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — the subject IS mise's own template resolution, so the gate has to run the resolver; `hk_fix_selection` resolves its pinned tool the same way"
-    )]
-    let mut command = std::process::Command::new("mise");
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Mise);
     command
         .args(["env", "--json"])
         .current_dir(common::at_root("."));
@@ -68,17 +65,19 @@ fn resolved(pairs: &[(&str, &str)]) -> Option<String> {
     for (name, value) in pairs {
         command.env(name, value);
     }
-    let output = command.output().expect("mise resolves the environment");
+    let output = command
+        .streamed_output()
+        .expect("mise resolves the environment");
     assert!(
         output.status.success(),
         "mise env exits 0: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let resolved: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("mise env --json is json");
+    let resolved: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("mise env --json is json");
     resolved
         .get("GITHUB_TOKEN")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::to_owned)
         .filter(|value| !value.is_empty())
 }

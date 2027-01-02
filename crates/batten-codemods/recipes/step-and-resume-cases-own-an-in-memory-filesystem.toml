@@ -1,0 +1,162 @@
+requires = "^1.29"
+summary = "The step graph's and the resume journal's file cases own an in-memory filesystem (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/resume.rs", "crates/batten/src/step.rs"]
+steps = [
+  { primitive = "respell-expression", from = 'std::env::temp_dir().join(format!("report-red-{}", std::process::id()))', to = 'memory.scratch("report-red")', within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "drop-call-statements", functions = [
+    "std::fs::remove_dir_all",
+  ], within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fixture_root::fixture_root",
+  ], to = "memory.scratch", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "respell-expression", from = '&batten_fsio::disk::Disk', to = '&*memory', within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "respell-expression", from = '&batten_facts::unit_store::OnDisk', to = '&stores', within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ], statement = "let stores = batten_facts::unit_store::InMemory::over(memory.clone());" },
+  { primitive = "bind-at-entry", within = [
+    "a_reported_red_is_kept_under_its_dependency_key",
+    "a_case_target_carries_its_binarys_digest",
+    "a_red_replays_red_at_the_same_binary",
+    "each_passed_case_runs_once_and_a_red_replays",
+    "the_raw_config_line_is_its_bytes_derivation_kept_by_content",
+    "a_kept_config_line_is_under_the_runs_state_root",
+    "a_config_parts_line_is_kept_by_blob_and_parts",
+    "read_set",
+    "an_observed_read_set_holds_only_where_the_run_looked",
+    "a_listed_directory_is_keyed_by_its_names_alone",
+    "binary_digests_reads_each_binary_by_file_name",
+  ], statement = "let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());" },
+]
+
+[[fixtures]]
+before = """
+fn a_config_parts_line_is_kept_by_blob_and_parts() {
+    let root = crate::scratch::scratch("parts");
+    std::fs::write(root.join("a"), "std::fs::write(x)").unwrap();
+    keep(&batten_facts::unit_store::OnDisk, &root);
+}
+
+fn another_case() {
+    std::fs::write(root.join("a"), "b").unwrap();
+}
+"""
+after = """
+fn a_config_parts_line_is_kept_by_blob_and_parts() {
+    let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+    let stores = batten_facts::unit_store::InMemory::over(memory.clone());
+    let root = memory.scratch("parts");
+    memory.write_at(root.join("a"), "std::fs::write(x)").unwrap();
+    keep(&stores, &root);
+}
+
+fn another_case() {
+    std::fs::write(root.join("a"), "b").unwrap();
+}
+"""

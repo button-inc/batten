@@ -1,0 +1,71 @@
+requires = "^1.18"
+summary = "the hook's policy asks go through the call's answer memo (CLOUD-2904 AU30): the adjudication, advisories, grant and rewrite ask `*_in` with the facts' `answers`, so one call evaluates each bundle once per input and no process slot holds the memo"
+edition = "2024"
+roots = ["crates/batten/src/hook.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "crate::policy::deny",
+  ], to = "crate::policy::deny_in", within = [
+    "policy_refusal",
+    "policy_advisories",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::policy::preapprove",
+  ], to = "crate::policy::preapprove_in", within = [
+    "policy_preapproval",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::policy::rewrite",
+  ], to = "crate::policy::rewrite_in", within = [
+    "policy_rewrite",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "crate::policy::deny_in",
+    "crate::policy::preapprove_in",
+    "crate::policy::rewrite_in",
+  ], param = "answers: Option<&crate::policy::Answers>", arg = "facts.answers", test_arg = "None" },
+]
+
+[[fixtures]]
+before = """
+fn policy_refusal(policy: &Policy, facts: &Facts<'_>) {
+    let note = "crate::policy::deny(bundle, &input)"; // a decoy in a string
+    // crate::policy::deny(bundle, &input) in a comment
+    let Look::Is(denials) = crate::policy::deny(bundle, &input) else { return };
+    let _ = other::policy::deny(bundle, &input);
+}
+
+fn policy_preapproval(policy: &Policy, facts: &Facts<'_>) {
+    if let Look::Is(ids) = crate::policy::preapprove(bundle, &input) {}
+}
+
+fn policy_rewrite(policy: &Policy, facts: &Facts<'_>) {
+    if let Look::Is(rewrites) = crate::policy::rewrite(bundle, &input) {}
+}
+
+fn permission_grant(policy: &Policy) {
+    let _ = crate::policy::preapprove(bundle, &input);
+    let _ = crate::policy::deny(bundle, &input);
+}
+"""
+after = """
+fn policy_refusal(policy: &Policy, facts: &Facts<'_>) {
+    let note = "crate::policy::deny(bundle, &input)"; // a decoy in a string
+    // crate::policy::deny(bundle, &input) in a comment
+    let Look::Is(denials) = crate::policy::deny_in(facts.answers, bundle, &input) else { return };
+    let _ = other::policy::deny(bundle, &input);
+}
+
+fn policy_preapproval(policy: &Policy, facts: &Facts<'_>) {
+    if let Look::Is(ids) = crate::policy::preapprove_in(facts.answers, bundle, &input) {}
+}
+
+fn policy_rewrite(policy: &Policy, facts: &Facts<'_>) {
+    if let Look::Is(rewrites) = crate::policy::rewrite_in(facts.answers, bundle, &input) {}
+}
+
+fn permission_grant(policy: &Policy) {
+    let _ = crate::policy::preapprove(bundle, &input);
+    let _ = crate::policy::deny(bundle, &input);
+}
+"""

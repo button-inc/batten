@@ -1,0 +1,46 @@
+requires = "^1.18"
+summary = "The sweep's judging context carries where the run keeps its unit stores (AU31), so the judging functions (`judge`, `judge_with`, `judge_all`, `judge_handbacks`) read them from it instead of taking a separate argument, under clippy's argument and length limits; cases build it over the disk set until they own an in-memory one"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "Judging", after = "store", field = "stores", value = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "drop-leading-argument", functions = [
+    "judge",
+    "judge_with",
+    "judge_all",
+    "judge_handbacks",
+  ], only = [
+    "stores: &dyn batten_facts::unit_store::Stores",
+    "stores",
+    "&batten_facts::unit_store::OnDisk",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn judge_all(stores: &dyn batten_facts::unit_store::Stores, judging: &Judging<'_>, todo: &[u32]) -> usize {
+    let note = "judge_all(stores, judging, todo)"; // a decoy in a string
+    todo.iter().map(|id| judge(stores, judging, *id)).count()
+}
+fn sweep(stores: &dyn batten_facts::unit_store::Stores) -> usize {
+    let judging = Judging {
+        work: &work,
+        store: &store,
+    };
+    judge_all(stores, &judging, &[]) + other::judge(stores, &judging, 0)
+}
+"""
+after = """
+fn judge_all(judging: &Judging<'_>, todo: &[u32]) -> usize {
+    let note = "judge_all(stores, judging, todo)"; // a decoy in a string
+    todo.iter().map(|id| judge(judging, *id)).count()
+}
+fn sweep(stores: &dyn batten_facts::unit_store::Stores) -> usize {
+    let judging = Judging {
+        work: &work,
+        store: &store,
+        stores: &batten_facts::unit_store::OnDisk,
+    };
+    judge_all(&judging, &[]) + other::judge(stores, &judging, 0)
+}
+"""

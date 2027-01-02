@@ -1,0 +1,30 @@
+requires = "^1.18"
+summary = "The hook's work cache (`hook_work::load`, `hook_work::store`) is handed where the run keeps its unit stores (AU31) at every qualified call; the module's own `load` and `store` definitions take them by hand, the bare names colliding across the crate"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "hook_work::load",
+    "hook_work::store",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn closed_by_branch(cache: Option<&Path>, inputs: &[&[u8]]) -> Option<Vec<String>> {
+    let note = "hook_work::load(cache, name, inputs)"; // a decoy in a string
+    let held = hook_work::load(cache, "closed-rows", inputs);
+    hook_work::store(cache, "closed-rows", inputs, &held);
+    capture::store(cache, "closed-rows");
+    held
+}
+"""
+after = """
+fn closed_by_branch(cache: Option<&Path>, inputs: &[&[u8]]) -> Option<Vec<String>> {
+    let note = "hook_work::load(cache, name, inputs)"; // a decoy in a string
+    let held = hook_work::load(stores, cache, "closed-rows", inputs);
+    hook_work::store(stores, cache, "closed-rows", inputs, &held);
+    capture::store(cache, "closed-rows");
+    held
+}
+"""

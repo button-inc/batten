@@ -1,0 +1,39 @@
+requires = "^1.28"
+summary = "The disk readers of mutate/stable.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/stable.rs",
+]
+bases = [
+  { under = "crates/batten/src/mutate/stable.rs", base = "" },
+  { under = "", base = "stable::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "super::stable::clear",
+    "{base}clear",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}clear",
+  ] },
+]
+fixtures = [
+  { before = """
+fn clear(root: &Path) {
+    let s = "clear(root)";
+    clear(root);
+    other::clear(root);
+}
+""", after = """
+fn clear(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "clear(root)";
+    clear(files, root);
+    other::clear(root);
+}
+""" },
+]

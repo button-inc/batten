@@ -1,0 +1,9 @@
+requires = "^1.3"
+summary = "The authority's canonical name is resolved through the run's filesystem and remembered on the run's parse cache (AU31, AU26), not a process-wide slot read through the disk: `canonical_source` takes `cache: &ParseCache`"
+edition = "2024"
+roots = ["crates/batten/src/config.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "canonical_source",
+  ], param = "cache: &ParseCache", arg = "cache", test_arg = "&ParseCache::off()" },
+]

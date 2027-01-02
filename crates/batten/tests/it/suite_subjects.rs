@@ -23,16 +23,15 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "suite retire unclear",
         "kind": "policy",
         "scope": "tree",
@@ -47,26 +46,26 @@ fn row() -> Rule {
 /// drift from the shipped one and pass while the real gate was broken — and the
 /// exemption table lives inside it, so a restated copy would also be asserting
 /// against a table nobody ships.
-fn install_module(root: &Path) {
+fn install_module(root: &Held) {
     let source = common::at_root("policy/suite-subject-retirable.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/suite-subject-retirable.rego"))
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/suite-subject-retirable.rego"))
         .expect("install committed module");
 }
 
 /// A scratch tree carrying the named suites, plus the committed module.
-fn tree(name: &str, suites: &[(&str, &str)]) -> PathBuf {
-    let root = common::scratch(&format!("suite-subjects-{name}"));
+fn tree(name: &str, suites: &[(&str, &str)]) -> Held {
+    let root = held::scratch(&format!("suite-subjects-{name}"));
     for (path, body) in suites {
-        common::write(&root, path, body);
+        held::put(&root, path, body);
     }
     install_module(&root);
     root
 }
 
-fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
+fn findings(root: &Held) -> Vec<(String, Option<usize>)> {
     // A fixture holds this module and no other, so its own tree is the honest
     // vocabulary: registry equality runs in BOTH directions, so collecting the
     // real checkout's tokens would refuse the load for every token nothing here
@@ -75,9 +74,12 @@ fn findings(root: &Path) -> Vec<(String, Option<usize>)> {
     findings_declared_by(root, root)
 }
 
-fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Option<usize>)> {
-    let verdicts = common::verdicts_in(vocabulary_root);
-    rules::run_static(
+fn findings_declared_by(
+    root: &impl held::Root,
+    vocabulary_root: &Held,
+) -> Vec<(String, Option<usize>)> {
+    let verdicts = held::verdicts_in(vocabulary_root);
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -173,7 +175,7 @@ fn this_repository_is_clean_today() {
     // reason `findings` states; the scratch name is this case's own, because
     // nextest runs each case in its own process and a shared name is a wipe under
     // another process's read.
-    let only = common::scratch("suite-subjects-vocabulary-real-tree");
+    let only = held::scratch("suite-subjects-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(

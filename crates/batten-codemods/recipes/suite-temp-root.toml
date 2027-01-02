@@ -1,0 +1,14 @@
+requires = "^1.2"
+summary = "a test's `std::env::temp_dir()` becomes `crate::common::outside_tmp()`, the run's held root, so no setup script publishes `TMPDIR` (CLOUD-2334)"
+edition = "2024"
+skip = ["mutation_markers.rs", "tests/it/common/mod.rs"]
+roots = ["crates/batten/tests/"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::env::temp_dir",
+    "env::temp_dir",
+  ], to = "crate::common::outside_tmp" },
+]
+fixtures = [
+  { before = "fn f() { let t = std::env::temp_dir(); }\n", after = "fn f() { let t = crate::common::outside_tmp(); }\n" },
+]

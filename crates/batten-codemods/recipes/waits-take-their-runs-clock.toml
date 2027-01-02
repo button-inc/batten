@@ -1,0 +1,56 @@
+requires = "^1.23"
+summary = "A wait inside a holder of the run's cache or forge waits on the run's clock, never one built for the host (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/release.rs",
+  "crates/batten-core/src/pr_watch.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::clock::Clock::host",
+  ], to = "cache.clock", within = [
+    "run_forge_poll",
+    "wait_out_the_lease",
+    "run_land_fast_forward",
+    "run_backfill",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::clock::Clock::host",
+  ], to = "fixture.clock", within = [
+    "report_guard",
+    "wait_reading",
+    "watch",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn wait_out_the_lease(cache: &ParseCache) {
+    let clock = &batten_ambient::clock::Clock::host();
+    pause(clock);
+}
+fn report_guard(fixture: &Fixture) {
+    let clock = &batten_ambient::clock::Clock::host();
+    pause(clock);
+}
+fn elsewhere() {
+    let note = "batten_ambient::clock::Clock::host()";
+    let clock = &batten_ambient::clock::Clock::host();
+}
+"""
+after = """
+fn wait_out_the_lease(cache: &ParseCache) {
+    let clock = &cache.clock();
+    pause(clock);
+}
+fn report_guard(fixture: &Fixture) {
+    let clock = &fixture.clock();
+    pause(clock);
+}
+fn elsewhere() {
+    let note = "batten_ambient::clock::Clock::host()";
+    let clock = &batten_ambient::clock::Clock::host();
+}
+"""

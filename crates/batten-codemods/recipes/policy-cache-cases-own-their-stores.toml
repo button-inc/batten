@@ -1,0 +1,72 @@
+requires = "^1.18"
+summary = "Every policy-cache case owns a fresh in-memory set of unit stores (AU31): the loaders take the case's set and hand it to `policy::load`, so no case reads an entry another case, or an earlier run, left on the disk"
+edition = "2024"
+roots = ["crates/batten/tests/it/policy_cache.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load",
+    "load_as",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&stores" },
+  { primitive = "respell-leading-argument", functions = [
+    "policy::load",
+  ], from = [
+    "&batten_facts::unit_store::OnDisk",
+  ], to = "stores", within = [
+    "load",
+    "load_as",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "two_modules_under_one_row_id_both_stay_cached",
+    "a_warm_load_compiles_no_engine",
+    "a_warm_load_from_the_working_directory_compiles_no_engine",
+    "one_call_evaluates_each_rule_once",
+    "an_edited_module_is_not_answered_from_stale_bytecode",
+    "a_hook_call_decides_a_literal_binding_as_the_interpreter_does",
+    "an_unchanged_module_loads_its_program_from_the_cache_and_a_changed_one_recompiles",
+    "bytecode_answers_as_the_interpreter_does",
+    "a_modules_own_cases_reach_the_comparison",
+  ], statement = "let stores = batten_facts::unit_store::InMemory::default();" },
+]
+
+[[fixtures]]
+before = """
+fn load(root: &Path, checks: Checks) -> Bundle {
+    let note = "load(root, checks)"; // a decoy in a string
+    policy::load(&batten_facts::unit_store::OnDisk, &Disk, root, checks).remove(0)
+}
+fn other(root: &Path) -> Vec<Bundle> {
+    policy::load(&batten_facts::unit_store::OnDisk, &Disk, root, Checks::Run)
+}
+#[test]
+fn a_warm_load_compiles_no_engine() {
+    let root = root_with("warm");
+    // load(&root) in a comment
+    let cold = load(&root, Checks::Run);
+    let warm = load(&root, Checks::Run);
+}
+#[test]
+fn bytecode_answers_as_the_interpreter_does() {
+    let none = other(&root_with("none"));
+}
+"""
+after = """
+fn load(stores: &dyn batten_facts::unit_store::Stores, root: &Path, checks: Checks) -> Bundle {
+    let note = "load(root, checks)"; // a decoy in a string
+    policy::load(stores, &Disk, root, checks).remove(0)
+}
+fn other(root: &Path) -> Vec<Bundle> {
+    policy::load(&batten_facts::unit_store::OnDisk, &Disk, root, Checks::Run)
+}
+#[test]
+fn a_warm_load_compiles_no_engine() {
+    let stores = batten_facts::unit_store::InMemory::default();
+    let root = root_with("warm");
+    // load(&root) in a comment
+    let cold = load(&stores, &root, Checks::Run);
+    let warm = load(&stores, &root, Checks::Run);
+}
+#[test]
+fn bytecode_answers_as_the_interpreter_does() {
+    let none = other(&root_with("none"));
+}
+"""

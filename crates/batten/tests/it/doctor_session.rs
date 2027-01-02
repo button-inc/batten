@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, stdout};
+use common::stdout;
 
 /// A mediated module that DEREFERENCES a session-start fact.
 ///
@@ -154,19 +154,25 @@ fn completed_task(dir: &Path) {
 fn mint(dir: &Path) {
     let programs: BTreeSet<String> = ["jq".to_owned()].into_iter().collect();
     assert!(
-        batten::pinned::record(dir, &[dir.join("mise.toml")], &programs),
+        batten::pinned::record(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            dir,
+            &[dir.join("mise.toml")],
+            &programs
+        ),
         "the fixture must be able to mint the fact it then asserts is minted"
     );
 }
 
 fn session(dir: &Path) -> Output {
-    batten()
+    crate::common::in_process()
         .args(["doctor", "session"])
         .current_dir(dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten doctor session")
 }
 
@@ -288,7 +294,7 @@ fn every_session_start_fact_has_a_reader() {
             continue;
         }
         assert!(
-            batten::doctor::has_session_start_reader(*fact),
+            batten::doctor::has_session_start_reader(&batten_fsio::disk::Disk, *fact),
             "{} is minted at session start and `doctor::minted` has no reader for it",
             fact.as_str()
         );

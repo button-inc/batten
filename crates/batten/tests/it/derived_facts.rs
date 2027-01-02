@@ -15,7 +15,7 @@
 
 use crate::common;
 
-use common::{Fixture, stderr, stdout};
+use common::{stderr, stdout};
 
 /// A producer row deriving `rust-pin` from one document, and a reader row
 /// comparing its own node against that value rather than against a literal.
@@ -45,7 +45,7 @@ fn agreeing_config() -> String {
 fn a_reader_agreeing_with_the_derived_value_is_clean() {
     // The capability itself: the second row never states `1.97.1`. It states
     // which value it must equal, and the engine resolves that once.
-    let dir = Fixture::new("derived-agrees")
+    let dir = crate::common::Held::named("derived-agrees")
         .config(&agreeing_config())
         .file("pins.toml", "[pin]\nrust = \"1.97.1\"\n")
         .file("floor.json", "{\"rust\": \"1.97.1\"}")
@@ -58,7 +58,7 @@ fn a_reader_agreeing_with_the_derived_value_is_clean() {
 fn a_reader_disagreeing_with_the_derived_value_fails_and_points_at_itself() {
     // And the pointer is the READER's file, not the producer's: the row that is
     // wrong is the one that disagrees with the authority.
-    let dir = Fixture::new("derived-disagrees")
+    let dir = crate::common::Held::named("derived-disagrees")
         .config(&agreeing_config())
         .file("pins.toml", "[pin]\nrust = \"1.97.1\"\n")
         .file("floor.json", "{\"rust\": \"1.85.0\"}")
@@ -86,7 +86,7 @@ fn a_derivation_over_an_unlookable_base_is_could_not_look_and_not_false() {
     //
     // Fails by: treating an unresolved derived value as "no finding" in
     // `document_in_file`, or by resolving it to an empty string.
-    let dir = Fixture::new("derived-unlookable")
+    let dir = crate::common::Held::named("derived-unlookable")
         .config(&agreeing_config())
         .file("pins.toml", "[pin\nrust = ")
         .file("floor.json", "{\"rust\": \"1.97.1\"}")
@@ -107,7 +107,7 @@ fn a_reference_nothing_derives_is_refused_at_load_with_a_located_pointer() {
     // house-style §8: a config fault is refused at load. Exit 1, the
     // config-or-usage class — never exit 2, which is a policy verdict about the
     // repository, and never at adjudication.
-    let dir = Fixture::new("derived-undefined")
+    let dir = crate::common::Held::named("derived-undefined")
         .config(
             "version = 1\n\
              [[rule]]\n\
@@ -141,7 +141,7 @@ fn a_cycle_is_refused_at_load_with_both_sites_located() {
     // names BOTH ends, because a reader given one has to find the other by hand.
     //
     // Fails by: moving the cycle check into the runner, or naming one site.
-    let dir = Fixture::new("derived-cycle")
+    let dir = crate::common::Held::named("derived-cycle")
         .config(
             "version = 1\n\
              [[rule]]\n\
@@ -178,7 +178,7 @@ fn a_cycle_is_refused_at_load_with_both_sites_located() {
 fn a_row_carrying_both_pattern_and_reads_is_refused() {
     // Two answers to one comparison. The same "one of" the forbid predicate
     // carries, refused rather than resolved by a precedence rule nobody can read.
-    let dir = Fixture::new("derived-both")
+    let dir = crate::common::Held::named("derived-both")
         .config(
             "version = 1\n\
              [[rule]]\n\
@@ -213,7 +213,7 @@ fn a_chain_of_derivations_resolves_in_dependency_order() {
     // A row may both derive and read, so resolution is not a single pass over
     // the table in declaration order. Written with the producer declared LAST,
     // which is the order a positional resolver gets wrong.
-    let dir = Fixture::new("derived-chain")
+    let dir = crate::common::Held::named("derived-chain")
         .config(
             "version = 1\n\
              [[rule]]\n\
@@ -282,7 +282,7 @@ fn a_derivation_honours_its_own_rows_exclude_paths() {
                   node = \"rust\"\n\
                   reads = \"rust-pin\"\n\
                   severity = \"deny\"\n";
-    let dir = Fixture::new("derived-excludes")
+    let dir = crate::common::Held::named("derived-excludes")
         .config(config)
         .file("pins/a-excluded.toml", "[pin]\nrust = \"9.9.9\"\n")
         .file("pins/b-pins.toml", "[pin]\nrust = \"1.97.1\"\n")
@@ -327,7 +327,7 @@ fn without_the_exclusion_that_derivation_reads_the_excluded_document() {
                   node = \"rust\"\n\
                   reads = \"rust-pin\"\n\
                   severity = \"deny\"\n";
-    let dir = Fixture::new("derived-excludes-control")
+    let dir = crate::common::Held::named("derived-excludes-control")
         .config(config)
         .file("pins/a-excluded.toml", "[pin]\nrust = \"9.9.9\"\n")
         .file("pins/b-pins.toml", "[pin]\nrust = \"1.97.1\"\n")

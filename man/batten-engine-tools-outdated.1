@@ -1,0 +1,16 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-engine-tools-outdated 1  batten 
+.SH NAME
+batten\-engine\-tools\-outdated \- Compare `[tools]` with each tool\*(Aqs latest release, through `mise outdated`
+.SH SYNOPSIS
+\fBbatten engine tools\-outdated\fR [\fB\-\-held\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Compare `[tools]` with each tool\*(Aqs latest release, through `mise outdated`
+.SH OPTIONS
+.TP
+\fB\-\-held\fR \fI<held>\fR
+Comma\-separated `[tools]` names held back on purpose, left out of both counts
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

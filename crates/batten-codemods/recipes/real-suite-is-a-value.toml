@@ -1,0 +1,21 @@
+requires = "^1.21"
+summary = "The real suite is a value carrying its run's environment, no longer a unit struct (CLOUD-2904 AU24): a case wrapping it builds one with `Cargo::default()`"
+edition = "2024"
+roots = ["crates/batten/tests/it/receipt_conformance_traced.rs"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "batten::mutate::schema::Cargo", to = "batten::mutate::schema::Cargo::default()" },
+]
+
+[[fixtures]]
+before = """
+fn list(&self) -> String {
+    let note = "batten::mutate::schema::Cargo";
+    batten::mutate::schema::Cargo.list(runner, root, diff)
+}
+"""
+after = """
+fn list(&self) -> String {
+    let note = "batten::mutate::schema::Cargo";
+    batten::mutate::schema::Cargo::default().list(runner, root, diff)
+}
+"""

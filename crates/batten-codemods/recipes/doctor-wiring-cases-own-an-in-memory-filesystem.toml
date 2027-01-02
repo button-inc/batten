@@ -1,0 +1,150 @@
+requires = "^1.24"
+summary = "Doctor's merged-wiring readers take the case's filesystem, and their cases own an in-memory one (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/doctor.rs"]
+steps = [
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "files", within = [
+    "merged_from",
+    "merged_under",
+    "diagnose_harness",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "merged_from",
+    "merged_under",
+    "diagnose_harness",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&memory" },
+  { primitive = "redirect-calls", from = [
+    "fs::write",
+  ], to = "memory.write_at", within = [
+    "a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty",
+    "every_merged_surface_lands_in_exactly_one_disposition",
+    "a_merged_sibling_is_counted_apart_from_battens_own",
+    "a_merged_sibling_refuses_only_under_the_declaration_too",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty",
+    "every_merged_surface_lands_in_exactly_one_disposition",
+    "a_merged_sibling_is_counted_apart_from_battens_own",
+    "a_merged_sibling_refuses_only_under_the_declaration_too",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "scratch",
+  ], to = "memory.scratch", within = [
+    "a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty",
+    "every_merged_surface_lands_in_exactly_one_disposition",
+    "a_merged_sibling_is_counted_apart_from_battens_own",
+    "a_merged_sibling_refuses_only_under_the_declaration_too",
+  ] },
+  { primitive = "bind-at-entry", statement = "let memory = crate::fsio::memory::Memory::new();", within = [
+    "a_document_that_is_not_a_wiring_file_is_could_not_look_rather_than_empty",
+    "every_merged_surface_lands_in_exactly_one_disposition",
+    "a_merged_sibling_is_counted_apart_from_battens_own",
+    "a_merged_sibling_refuses_only_under_the_declaration_too",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "diagnose_harness",
+  ], from = [
+    "&memory",
+  ], to = "cache.files()", within = [
+    "a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "write_surface",
+  ], param = "cache: &crate::run_cache::ParseCache", arg = "cache", test_arg = "&cache" },
+  { primitive = "redirect-calls", from = [
+    "fs::write",
+  ], to = "cache.files().write_at", within = [
+    "claude_row",
+    "an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one",
+    "a_wiring_on_every_derived_event_is_green_on_each_host",
+    "an_absent_wiring_file_is_a_finding_never_a_pass",
+    "every_harness_the_core_knows_is_diagnosed_or_declares_no_surface",
+    "a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive",
+    "write_surface",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "claude_row",
+    "an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one",
+    "a_wiring_on_every_derived_event_is_green_on_each_host",
+    "an_absent_wiring_file_is_a_finding_never_a_pass",
+    "every_harness_the_core_knows_is_diagnosed_or_declares_no_surface",
+    "a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive",
+    "write_surface",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "scratch",
+  ], to = "cache.scratch", within = [
+    "claude_row",
+    "an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one",
+    "a_wiring_on_every_derived_event_is_green_on_each_host",
+    "an_absent_wiring_file_is_a_finding_never_a_pass",
+    "every_harness_the_core_knows_is_diagnosed_or_declares_no_surface",
+    "a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive",
+    "write_surface",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "diagnose_hooks",
+  ], from = [
+    "&crate::run_cache::ParseCache::off()",
+  ], to = "&cache", within = [
+    "claude_row",
+    "an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one",
+    "a_wiring_on_every_derived_event_is_green_on_each_host",
+    "an_absent_wiring_file_is_a_finding_never_a_pass",
+    "every_harness_the_core_knows_is_diagnosed_or_declares_no_surface",
+    "a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive",
+  ] },
+  { primitive = "bind-at-entry", statement = "let cache = crate::run_cache::ParseCache::in_memory();", within = [
+    "claude_row",
+    "an_unparseable_wiring_file_is_named_distinctly_from_an_absent_one",
+    "a_wiring_on_every_derived_event_is_green_on_each_host",
+    "an_absent_wiring_file_is_a_finding_never_a_pass",
+    "every_harness_the_core_knows_is_diagnosed_or_declares_no_surface",
+    "a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+#[cfg(test)]
+fn merged_under(home: &Path) -> MergedTally {
+    merged_under_in(&crate::fsio::disk::Disk, home)
+}
+#[cfg(test)]
+mod tests {
+    fn a_merged_sibling_is_counted_apart_from_battens_own() {
+        // merged_under(&home) in a comment stays
+        let home = scratch("merged_under(&home)");
+        fs::write(home.join("a"), "b").unwrap();
+        let tally = merged_under(&home);
+    }
+    fn another() {
+        let home = scratch("x");
+        fs::write(home.join("a"), "b").unwrap();
+    }
+}
+'''
+after = '''
+#[cfg(test)]
+fn merged_under(files: &dyn crate::fsio::files::Files, home: &Path) -> MergedTally {
+    merged_under_in(files, home)
+}
+#[cfg(test)]
+mod tests {
+    fn a_merged_sibling_is_counted_apart_from_battens_own() {
+        let memory = crate::fsio::memory::Memory::new();
+        // merged_under(&home) in a comment stays
+        let home = memory.scratch("merged_under(&home)");
+        memory.write_at(home.join("a"), "b").unwrap();
+        let tally = merged_under(&memory, &home);
+    }
+    fn another() {
+        let home = scratch("x");
+        fs::write(home.join("a"), "b").unwrap();
+    }
+}
+'''

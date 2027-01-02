@@ -115,16 +115,16 @@ fn judge_cmd(repo: &Path, home: &Path, args: &[&str], with_stub: bool) -> Output
         .args(args)
         .current_dir(repo)
         .env("PATH", path)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
-        .output()
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .streamed_output()
         .expect("run batten")
 }
 
 /// The store's records, as `state list -J` reports them.
-fn stored(repo: &Path, home: &Path) -> Vec<serde_json::Value> {
+fn stored(repo: &Path, home: &Path) -> Vec<batten_facts::json::Value> {
     let output = judge_cmd(repo, home, &["state", "list", "-J"], true);
     assert_eq!(output.status.code(), Some(0), "state list always succeeds");
-    serde_json::from_str::<serde_json::Value>(&stdout(&output))
+    batten_facts::json::from_str::<batten_facts::json::Value>(&stdout(&output))
         .expect("state list -J is JSON")
         .as_array()
         .expect("a JSON array")

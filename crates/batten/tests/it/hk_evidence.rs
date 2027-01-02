@@ -34,13 +34,11 @@
 
 use crate::common;
 
-use std::fs;
-
 use batten::hk::{self, Event, Evidence, ExecutionEvents, Incomplete};
 
 /// The fixture this repository ships.
 fn committed() -> Evidence {
-    let text = fs::read_to_string(common::at_root(hk::EVIDENCE))
+    let text = batten::fsio::stream::source_text(common::at_root(hk::EVIDENCE))
         .expect("the capability fixture is committed");
     Evidence::parse(&text).expect("the fixture is this build's shape")
 }
@@ -60,7 +58,7 @@ fn capable() -> Evidence {
 
 /// A plan with two included steps and one the runner would skip.
 fn plan() -> hk::Planned {
-    let value = serde_json::json!({"steps": [
+    let value = batten_facts::json::json!({"steps": [
         {"name": "one", "status": "included", "orderIndex": 0, "parallelGroupId": "group_0"},
         {"name": "two", "status": "included", "orderIndex": 1, "parallelGroupId": "group_0"},
         {"name": "slow", "status": "skipped", "orderIndex": 2, "parallelGroupId": "group_0"},
@@ -68,7 +66,7 @@ fn plan() -> hk::Planned {
     let batten::facts::Look::Is(steps) = hk::planned_steps(&value) else {
         panic!("the fixture plan projects")
     };
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "hook": "check",
         "runType": "check",
         "profiles": [],
@@ -78,13 +76,13 @@ fn plan() -> hk::Planned {
         "inputFingerprint": "fingerprint",
         "required": [],
         "prohibitedProfiles": [],
-        "steps": serde_json::to_value(&steps).expect("the steps serialise"),
+        "steps": batten_facts::json::to_value(&steps).expect("the steps serialise"),
     }))
     .expect("a plan fixture")
 }
 
 fn event(step: Option<&str>, kind: &str, sequence: u64) -> Event {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "run": "run-1",
         "planDigest": "digest-1",
         "step": step,
@@ -337,7 +335,7 @@ fn the_fixture_names_the_runner_it_was_established_against() {
 /// owns them instead, so the file has a formatter rather than none.
 #[test]
 fn the_committed_fixture_is_in_this_builds_own_shape() {
-    let text = fs::read_to_string(common::at_root(hk::EVIDENCE))
+    let text = batten::fsio::stream::source_text(common::at_root(hk::EVIDENCE))
         .expect("the capability fixture is committed");
     assert_eq!(
         text,
@@ -353,7 +351,7 @@ fn the_committed_fixture_is_in_this_builds_own_shape() {
 #[test]
 fn the_fixture_and_the_committed_contract_name_one_runner() {
     let evidence = committed();
-    let text = fs::read_to_string(common::at_root(hk::ARTIFACT))
+    let text = batten::fsio::stream::source_text(common::at_root(hk::ARTIFACT))
         .expect("the surface contract is committed");
     let contract = hk::Contract::parse(&text).expect("the contract parses");
     assert_eq!(

@@ -33,15 +33,15 @@
 # NOT `bench/tokens/`, and `method.toml` states why at length: that record set's
 # invariant is byte-for-byte comparison across runs, which no model arm can
 # satisfy. Nothing here edits it.
-#MUTANT-SUITE crates/batten/tests/it/agentic_record.rs
+#MUTANT-SUITE policy:policy/agentic-experiment-record.rego
 #
 # BOTH SCRIPTS ARE ANCHORED ON THE LEADING TAB, so they reach the rule BODY and
 # not their own declaration lines below. An unanchored `s@count(incomplete) >
 # 0@false@` also rewrites this comment — harmless, but it makes the staged diff
 # unreadable, and a script that matches its own row is one edit away from
 # CLOUD-1445's inert mutation.
-#MUTANT incomplete-trial-passes|s@^\tcount(incomplete) > 0$@\tfalse@|a_trial_missing_a_required_key_is_reported
-#MUTANT unsupported-finding-passes|s@^\tcount(unsupported) > 0$@\tfalse@|a_disposition_asserting_a_finding_without_a_result_is_reported
+#MUTANT incomplete-trial-passes|s@^\tcount(incomplete) > 0$@\tfalse@|test_a_trial_missing_a_required_key_is_reported
+#MUTANT unsupported-finding-passes|s@^\tcount(unsupported) > 0$@\tfalse@|test_a_disposition_asserting_a_finding_without_a_result_is_reported
 
 # METADATA
 # description: |
@@ -188,7 +188,7 @@ declared_dispositions := {name | some name in method.adjudication.dispositions}
 unsupported contains index if {
 	count(declared_dispositions) > 0
 	some index, trial in trials
-	disposition := trial.falsifier.disposition
+	disposition = trial.falsifier.disposition
 	not disposition in declared_dispositions
 }
 
@@ -197,7 +197,7 @@ unsupported contains index if {
 unsupported contains index if {
 	count(declared_dispositions) > 0
 	some index, trial in trials
-	disposition := trial.falsifier.disposition
+	disposition = trial.falsifier.disposition
 	disposition in declared_dispositions
 	disposition != "pending"
 	not "result" in object.keys(trial)

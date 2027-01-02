@@ -1,0 +1,43 @@
+requires = "^1.23"
+summary = "A store's migration is dated on the run's clock (CLOUD-2904 AU30): `store::commit` takes it, a case its own"
+edition = "2024"
+roots = [
+  "crates/batten/src/store.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "commit",
+    "super::commit",
+    "store::commit",
+    "super::store::commit",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "&cache.clock()", test_arg = "&batten_ambient::clock::Clock::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn commit(files: &dyn Files, opened: Opened) -> Result<Bound> {
+    let note = "commit(";
+    tree.commit(files);
+}
+fn adopt(cache: &ParseCache) {
+    commit(files, opened);
+}
+#[test]
+fn a_case() {
+    commit(&Disk, opened);
+}
+"""
+after = """
+pub fn commit(clock: &batten_ambient::clock::Clock, files: &dyn Files, opened: Opened) -> Result<Bound> {
+    let note = "commit(";
+    tree.commit(files);
+}
+fn adopt(cache: &ParseCache) {
+    commit(&cache.clock(), files, opened);
+}
+#[test]
+fn a_case() {
+    commit(&batten_ambient::clock::Clock::default(), &Disk, opened);
+}
+"""

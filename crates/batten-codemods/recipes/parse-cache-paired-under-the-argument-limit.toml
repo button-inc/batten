@@ -1,0 +1,46 @@
+requires = "^1.3"
+summary = "The run's parse cache rides with the argument it belongs beside (AU26, AU31), so no threaded function exceeds clippy's argument limit: with the config overrides where they are a bare parameter, else with the run's forge fixture, else with the root the cache reads the authority under"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "dispatch_envelope",
+    "fill_turn_advice",
+    "run_pr",
+    "run_pr_unsubscribed",
+    "run_release_path",
+  ], pair = [
+    "cache",
+    "overrides",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "adjudicate_payload_promoted",
+    "forge_round",
+    "release_verdict",
+    "run_doctor",
+    "run_forge_intake",
+    "run_forge_poll",
+    "run_hook",
+    "run_land_on",
+    "run_release_verify",
+  ], pair = [
+    "cache",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "run_session",
+  ], pair = [
+    "parse_cache",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "intake_one",
+    "run_config",
+    "run_mcp",
+    "run_mcp_posture",
+    "run_state_record",
+  ], pair = [
+    "cache",
+    "root",
+  ] },
+]

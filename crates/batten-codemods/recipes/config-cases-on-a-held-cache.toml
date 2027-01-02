@@ -1,0 +1,35 @@
+requires = "^1.10"
+summary = "Each parse-cache case owns a held cache (AU31): `ParseCache::at(&crate::scratch::scratch(..))` becomes `held_cache()`, its entries in an in-memory unit store and its authority on an in-memory filesystem; the case's stamps are read through that filesystem (`stamp_of`), and `digested_authority` writes through it"
+edition = "2024"
+roots = ["crates/batten/src/config.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "ParseCache::at",
+  ], to = "held_cache" },
+  { primitive = "drop-leading-argument", functions = [
+    "held_cache",
+  ], only = [
+    "&crate::scratch::scratch(\"parse-cache-an_unchanged_authority_is_sliced_for_its_forge_once\",)",
+    "&crate::scratch::scratch(\"parse-cache-an_unchanged_authority_is_keyed_by_its_recorded_digest\",)",
+    "&crate::scratch::scratch(\"parse-cache-a_believed_authority_loads_without_reading_its_text\",)",
+    "&crate::scratch::scratch(\"parse-cache-a_believed_authority_declares_its_forge_without_reading_its_text\",)",
+    "&crate::scratch::scratch(\"parse-cache-an_edited_authority_is_hashed_again\",)",
+    "&crate::scratch::scratch(\"parse-cache-a_wanted_digest_clear_of_its_window_is_recorded_and_no_other\",)",
+    "&crate::scratch::scratch(\"parse-cache-an_authority_read_in_its_racy_window_records_no_digest\",)",
+    "&crate::scratch::scratch(\"parse-cache-a_record_under_another_key_is_not_believed\",)",
+    "&crate::scratch::scratch(\"parse-cache-a_file_changed_across_its_read_is_hashed\",)",
+    "&crate::scratch::scratch(\"parse-cache-a_text_read_from_another_path_is_hashed\",)",
+    "&crate::scratch::scratch(\"parse-cache-an_unchanged_authority_is_read_once_and_the_same_text_is_shared\",)",
+    "&crate::scratch::scratch(\"parse-cache-declaring_the_forge_parses_no_config\",)",
+    "&crate::scratch::scratch(\"parse-cache-an_authority_edited_between_two_reads_is_read_again\",)",
+    "&crate::scratch::scratch(\"parse-cache-an_authority_with_a_dropped_row_is_never_stored_in_the_parse_cache\",)",
+    "&dir.join(\"state\")",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::cache::stamp",
+  ], to = "stamp_of" },
+  { primitive = "add-leading-argument", functions = [
+    "stamp_of",
+    "digested_authority",
+  ], param = "cache: &ParseCache", arg = "cache", test_arg = "&cache" },
+]

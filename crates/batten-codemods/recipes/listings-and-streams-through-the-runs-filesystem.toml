@@ -1,0 +1,185 @@
+requires = "^1.17"
+summary = "Directory listings and streamed reads ask the filesystem the run holds (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/artifact.rs",
+  "crates/batten/src/attestation.rs",
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/cover.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/tokens.rs",
+  "crates/batten/src/wiring.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+    "fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "built_outputs",
+    "collect",
+    "counts",
+    "ejected_behind",
+    "embedded_paths",
+    "find",
+    "handback_logs",
+    "keep_as_base",
+    "listed_extractions",
+    "merge_reach",
+    "owed",
+    "partial_archive",
+    "progress_in",
+    "promote_written",
+    "prune_others",
+    "ran_times",
+    "remove_dead_traces",
+    "replayed_times",
+    "retire_legacy",
+    "seed_base_target_dir",
+    "seed_handback_target",
+    "seed_tree",
+    "since_additions",
+    "step_states",
+    "sync_dir",
+    "tarred",
+    "toolchain_line_in",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::each_chunk",
+  ], to = "files.each_chunk_at", within = [
+    "artifact_digest",
+    "digest",
+    "pristine",
+    "source_digest",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::first_line",
+  ], to = "files.first_line_at", within = [
+    "is_a_launcher",
+    "relaunches_a_present_interpreter",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::fold_lines",
+  ], to = "files.fold_lines_at", within = [
+    "archived_digest",
+    "carry_indexed",
+    "embedded_paths",
+    "handback_verdict",
+    "ran_times",
+    "unopened",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::holds",
+  ], to = "cache.files().holds_at", within = [
+    "install_wanted",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::holds",
+  ], to = "files.holds_at", within = [
+    "carry_indexed",
+    "marked_for",
+    "restore",
+    "sealed_over",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::lines",
+  ], to = "files.lines_at", within = [
+    "build_digest_with",
+    "lines_of",
+    "merge_reach",
+    "package_manifest_digest",
+    "residue",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::open",
+  ], to = "cache.files().open_at", within = [
+    "install_source",
+    "row_key",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::open",
+  ], to = "files.open_at", within = [
+    "control_key",
+    "declared_file",
+    "harness_config",
+    "restore",
+    "seal_leftovers",
+    "suite_binary",
+    "test_crates",
+    "top_level_file",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::same_contents",
+  ], to = "files.same_contents_at", within = [
+    "harness_config",
+    "sync_tree",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_bytes",
+  ], to = "cache.files().source_bytes_at", within = [
+    "place_download",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_bytes",
+  ], to = "files.source_bytes_at", within = [
+    "content_id",
+    "link_hook",
+    "release_bytes",
+    "since_additions",
+    "tarred",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::stored_bytes",
+  ], to = "files.source_bytes_at", within = [
+    "cached_artifact_matching_pin",
+    "fetch",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_bytes",
+  ], to = "files.source_bytes_at", within = [
+    "launcher_declares",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "cache.files().source_text_at", within = [
+    "step_lock_ending",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "each_chunk_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "first_line_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "fold_lines_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "holds_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "lines_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "open_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "same_contents_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::reads::ReadsAt as _;", method = "source_bytes_at" },
+]
+fixtures = [
+  { before = """
+fn ran_times(files: &F, dir: &Path) {
+    let s = "std::fs::read_dir(dir)";
+    std::fs::read_dir(dir);
+}
+fn elsewhere(dir: &Path) {
+    std::fs::read_dir(dir);
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+fn ran_times(files: &F, dir: &Path) {
+    let s = "std::fs::read_dir(dir)";
+    files.read_dir_at(dir);
+}
+fn elsewhere(dir: &Path) {
+    std::fs::read_dir(dir);
+}
+""" },
+]

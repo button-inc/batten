@@ -1,0 +1,18 @@
+requires = "^1.3"
+summary = "the `lint brief`, `doctor toolchain`, `config` host-drift and `record decide` paths take the verb's `&mut Input` first from the dispatch, so each reads a scoped pipe rather than the process's stdin (CLOUD-2904). A call in test code passes a scoped empty pipe"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_lint_brief",
+    "run_doctor_toolchain",
+    "run_doctor",
+    "lint::host_drift",
+    "run_config",
+    "record::decide_record",
+    "run_record_decide",
+  ], param = "input: &mut crate::input::Input", arg = "input", test_arg = "&mut crate::input::Input::new(Some(String::new()), None, None)" },
+]
+fixtures = [
+  { before = "fn run_config(c: &C) -> R { lint::host_drift(d) }\nfn kept() { crate::step::run_config(p); }\n", after = "fn run_config(input: &mut crate::input::Input, c: &C) -> R { lint::host_drift(input, d) }\nfn kept() { crate::step::run_config(p); }\n" },
+]

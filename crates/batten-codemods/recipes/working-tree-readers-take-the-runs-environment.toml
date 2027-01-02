@@ -1,0 +1,117 @@
+requires = "^1.21"
+summary = "The engine's readers of the working tree's state take the environment the index is named in, and a holder of the run's parse cache hands its own (CLOUD-2904 AU30): the engine pin's untracked inputs, a receipt's clean-tree check, the SBOM's kept document, the worktree status and baseline, the call's pathspec status, perf's measured tree, replay's dependency keys, the landing's placed and recorded state, the commit admissions, the drain advisories and the staged step graph"
+edition = "2024"
+roots = [
+  "crates/batten/src/engine.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/receipt.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/baseline.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/rules.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests/it/submodule.rs",
+  "crates/batten/tests/it/step_graph.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::git::uncommitted",
+    "crate::git::unstaged",
+    "crate::git::changed_paths",
+    "crate::git::staged_paths",
+    "crate::git::status_fact",
+    "git::uncommitted",
+    "git::changed_paths",
+    "git::staged_paths",
+    "batten::git::uncommitted",
+    "crate::gitwrite::index_commit",
+    "batten::gitwrite::index_commit",
+    "untracked_inputs",
+    "engine::untracked_inputs",
+    "tree_state",
+    "tree_is_head",
+    "run_clean",
+    "receipt::run_clean",
+    "kept_document",
+    "keep_for_conformance",
+    "crate::worktree::status",
+    "worktree::status",
+    "mintable",
+    "baseline::mintable",
+    "placed_pathspecs",
+    "pathspec_status_for",
+    "super::pathspec_status_for",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::uncommitted",
+    "crate::git::unstaged",
+    "crate::git::changed_paths",
+    "crate::git::staged_paths",
+    "crate::git::status_fact",
+    "git::uncommitted",
+    "git::changed_paths",
+    "git::staged_paths",
+    "crate::gitwrite::index_commit",
+    "engine::untracked_inputs",
+    "tree_is_head",
+    "receipt::run_clean",
+    "keep_for_conformance",
+    "kept_document",
+    "crate::worktree::status",
+    "worktree::status",
+    "baseline::mintable",
+    "pathspec_status_for",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "engine_pin",
+    "call_facts",
+    "run_record",
+    "record_inventory",
+    "record_conformance",
+    "run_worktree_status",
+    "facts",
+    "run_baseline",
+    "measure",
+    "dependency_keys",
+    "record_state",
+    "run_land_placed",
+    "commit_admissions",
+    "commit_arm_sequencing",
+    "drain_advisories",
+    "at_commit",
+    "run_graph_staged",
+    "run_receipt",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn tree_state(root: &Path) -> Result<bool> {
+    let note = "git::uncommitted(root)";
+    Ok(crate::git::uncommitted(root)? == 0)
+}
+
+fn tree_is_head(root: &Path) -> bool {
+    tree_state(root).unwrap_or(false)
+}
+
+fn run_record(cache: &ParseCache, root: &Path) -> bool {
+    tree_is_head(root)
+}
+"""
+after = """
+pub fn tree_state(env: &batten_ambient::host::HostEnv, root: &Path) -> Result<bool> {
+    let note = "git::uncommitted(root)";
+    Ok(crate::git::uncommitted(env, root)? == 0)
+}
+
+fn tree_is_head(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    tree_state(env, root).unwrap_or(false)
+}
+
+fn run_record(cache: &ParseCache, root: &Path) -> bool {
+    tree_is_head(&cache.env(), root)
+}
+"""

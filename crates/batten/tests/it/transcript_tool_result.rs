@@ -19,7 +19,7 @@ use batten::transcript::{Event, parse, parse_keyed};
 
 /// A one-line transcript whose assistant turn carries one tool result.
 fn result_line(call: &str, text: &str) -> String {
-    let block = serde_json::json!({
+    let block = batten_facts::json::json!({
         "type": "assistant",
         "message": {
             "role": "assistant",
@@ -102,7 +102,7 @@ fn a_result_the_host_wrote_no_content_for_has_no_identity() {
     // The other cause of `None`, over a keyed parse: nothing to fingerprint, and
     // no digest of some other field invented in its place.
     let key = IdentityKey::new("k1", [7u8; 32]);
-    let body = serde_json::json!({
+    let body = batten_facts::json::json!({
         "type": "assistant",
         "message": {
             "role": "assistant",
@@ -122,7 +122,7 @@ fn the_block_spelling_of_a_result_is_read_like_the_string_one() {
     // Knowing only one spelling would mint no identity for the other, which
     // reads as "this host says nothing" — a silent hole in the detector.
     let key = IdentityKey::new("k1", [7u8; 32]);
-    let blocks = serde_json::json!({
+    let blocks = batten_facts::json::json!({
         "type": "assistant",
         "message": {
             "role": "assistant",

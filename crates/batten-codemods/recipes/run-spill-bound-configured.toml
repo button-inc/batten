@@ -1,0 +1,39 @@
+requires = "^1.2"
+summary = "every production tree run judges `spills` against the repository's own `[capture] result_max_tokens`, never the engine default (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "remove-struct-field", ty = "RunOptions", field = "spill_bound" },
+  { primitive = "add-struct-field", ty = "RunOptions", after = "keyed_bases", field = "spill_bound", value = "crate::capture::result_max_tokens(config.capture.as_ref())" },
+]
+fixtures = [
+  { before = """
+// RunOptions { spill_bound: 1 }
+fn f() {
+    let s = "RunOptions { spill_bound: 1 }";
+    let o = Other {
+        keyed_bases: &[],
+        spill_bound: 1,
+    };
+    let r = rules::RunOptions {
+        keyed_bases: &[],
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+        half: None,
+    };
+}
+""", after = """
+// RunOptions { spill_bound: 1 }
+fn f() {
+    let s = "RunOptions { spill_bound: 1 }";
+    let o = Other {
+        keyed_bases: &[],
+        spill_bound: 1,
+    };
+    let r = rules::RunOptions {
+        keyed_bases: &[],
+        spill_bound: crate::capture::result_max_tokens(config.capture.as_ref()),
+        half: None,
+    };
+}
+""" },
+]

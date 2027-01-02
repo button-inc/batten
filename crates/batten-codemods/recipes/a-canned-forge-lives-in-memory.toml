@@ -1,0 +1,80 @@
+requires = "^1.21"
+summary = "A canned forge lives in memory, so a case no longer names a scratch directory for it (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates"]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "routed",
+    "rest::routed",
+    "crate::rest::routed",
+    "batten::rest::routed",
+    "discarding",
+    "published_with_sums",
+    "over",
+    "judged",
+    "cut",
+  ], only = [
+    "\"attribution-half-forge\"",
+    "\"attribution-identity-run-env-forge\"",
+    "\"bake-commit\"",
+    "\"bake-write\"",
+    "\"bet-settled-row-forge\"",
+    "\"bot-forge-get\"",
+    "\"bot-forge-listings\"",
+    "\"bot-forge-writes\"",
+    "\"cancel-observed\"",
+    "\"cut-bake\"",
+    "\"cut-dispatched\"",
+    "\"cut-refused\"",
+    "\"discard-404-tag\"",
+    "\"discard-absent\"",
+    "\"discard-gone-release\"",
+    "\"discard-gone-tag\"",
+    "\"discard-published\"",
+    "\"discard-refused-release\"",
+    "\"discard-refused-tag\"",
+    "\"discard-verb-absent\"",
+    "\"discard-verb-draft\"",
+    "\"discard-verb-published\"",
+    "\"discard-verb-refused\"",
+    "\"fast-forward-forge\"",
+    "\"judge-burned\"",
+    "\"judge-reached\"",
+    "\"land-abandon\"",
+    "\"land-draft-state\"",
+    "\"land-facts-draft\"",
+    "\"land-facts-published\"",
+    "\"land-mutate-graphql\"",
+    "\"land-mutate-refused\"",
+    "\"land-mutate-route\"",
+    "\"land-stale-forge\"",
+    "\"land-stale-unmoved\"",
+    "\"main-watch-read\"",
+    "\"ready-verdict\"",
+    "\"refire-refused-forge\"",
+    "\"refire-took-forge\"",
+    "\"rest-fixture-value\"",
+    "\"spend-unverified-forge\"",
+    "case",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+// rest::routed("cut-bake", &[]) in a comment stays
+fn asks() {
+    let said = "rest::routed(\"cut-bake\", &[])";
+    let forge = crate::rest::routed("cut-bake", &[("a", 200, "{}")]);
+    let other = crate::rest::routed(&table);
+    let log = book.routed("cut-bake", 1);
+}
+'''
+after = '''
+// rest::routed("cut-bake", &[]) in a comment stays
+fn asks() {
+    let said = "rest::routed(\"cut-bake\", &[])";
+    let forge = crate::rest::routed(&[("a", 200, "{}")]);
+    let other = crate::rest::routed(&table);
+    let log = book.routed("cut-bake", 1);
+}
+'''

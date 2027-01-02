@@ -1,0 +1,39 @@
+requires = "^1.18"
+summary = "`policy::load` takes where the run keeps its unit stores first (AU31), and `policy.rs`'s own bare calls hand theirs"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn load(files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    let note = "load(files, root)"; // a decoy in a string
+    load_from(files, root)
+}
+impl SuiteProgram {
+    fn load(built: &AtomicUsize) -> Self { Self }
+}
+pub fn case(stores: &dyn Stores, files: &dyn Files) {
+    // load(files) in a comment
+    let _ = load(files, Path::new("."));
+    let _ = SuiteProgram::load(&built);
+}
+"""
+after = """
+pub fn load(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    let note = "load(files, root)"; // a decoy in a string
+    load_from(files, root)
+}
+impl SuiteProgram {
+    fn load(built: &AtomicUsize) -> Self { Self }
+}
+pub fn case(stores: &dyn Stores, files: &dyn Files) {
+    // load(files) in a comment
+    let _ = load(stores, files, Path::new("."));
+    let _ = SuiteProgram::load(&built);
+}
+"""

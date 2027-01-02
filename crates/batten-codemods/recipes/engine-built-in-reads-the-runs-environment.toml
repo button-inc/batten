@@ -1,0 +1,52 @@
+requires = "^1.22"
+summary = "Whether the running engine was built in a repository's own tree is judged under the run's environment: `built_in_at`, `built_in` and `check` take `env` and hand it to git (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/engine.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "built_in_at",
+    "super::built_in_at",
+    "built_in",
+    "super::built_in",
+    "check",
+    "super::check",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+    "crate::git::git_dir",
+    "built_in_at",
+    "built_in",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "built_in_at",
+    "built_in",
+    "check",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn built_in_at(exe: &Path, source: &str) -> bool {
+    let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)";
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), exe).is_ok()
+}
+fn built_in(source: &str) -> bool {
+    built_in_at(Path::new("e"), source)
+}
+fn elsewhere(exe: &Path) -> bool {
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), exe).is_ok()
+}
+"""
+after = """
+fn built_in_at(env: &batten_ambient::host::HostEnv, exe: &Path, source: &str) -> bool {
+    let note = "crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), &root)";
+    crate::git::git_dir(env, exe).is_ok()
+}
+fn built_in(env: &batten_ambient::host::HostEnv, source: &str) -> bool {
+    built_in_at(env, Path::new("e"), source)
+}
+fn elsewhere(exe: &Path) -> bool {
+    crate::git::git_dir(&batten_ambient::host::current().unwrap_or_default(), exe).is_ok()
+}
+"""

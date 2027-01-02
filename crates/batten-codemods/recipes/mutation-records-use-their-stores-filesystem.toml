@@ -1,0 +1,114 @@
+requires = "^1.28"
+summary = "A mutation record still being written is read and written on its stores' filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_trace",
+    "untraced_again",
+    "write_listed",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "stores.files()", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "write_listed",
+  ], from = [
+    "stores.files()",
+  ], to = "cache.files()", within = [
+    "record_reach",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "is_dir",
+    "is_file",
+  ], to = "stores.files().", within = [
+    "case_dirs",
+    "seal_reach",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "untraced_again",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "stores.files().create_dir_all_at", within = [
+    "record_into",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "stores.files().read_dir_at", within = [
+    "case_dirs",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "stores.files().remove_dir_all_at", within = [
+    "pack_record",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "stores.files().remove_file_at", within = [
+    "record_into",
+    "seal_reach",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "stores.files().replace_at", within = [
+    "record_into",
+    "seal_reach",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "stores.files().source_text_at", within = [
+    "prebuilt",
+    "record_into",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "untraced_again",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "untraced_again",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "record_trace",
+    "write_listed",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "record_trace",
+  ] },
+]
+fixtures = [
+  { before = """
+fn write_listed(base: &Path) -> Result<()> {
+    let s = "crate::durable::replace(base)";
+    crate::durable::replace(base)
+}
+fn seal_reach(stores: &dyn Stores, base: &Path) -> Result<()> {
+    std::fs::remove_file(base)?;
+    write_listed(base)
+}
+fn record_reach(cache: &ParseCache, base: &Path) -> Result<()> {
+    crate::durable::replace(base)?;
+    write_listed(base)
+}
+""", after = """
+fn write_listed(files: &dyn crate::fsio::files::Files, base: &Path) -> Result<()> {
+    let s = "crate::durable::replace(base)";
+    files.replace_at(base)
+}
+fn seal_reach(stores: &dyn Stores, base: &Path) -> Result<()> {
+    stores.files().remove_file_at(base)?;
+    write_listed(stores.files(), base)
+}
+fn record_reach(cache: &ParseCache, base: &Path) -> Result<()> {
+    crate::durable::replace(base)?;
+    write_listed(cache.files(), base)
+}
+""" },
+]

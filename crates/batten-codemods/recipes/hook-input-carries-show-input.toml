@@ -1,0 +1,54 @@
+requires = "^1.18"
+summary = "a hook call's `--show-input` travels on its HookInput (CLOUD-2904 AU30): every literal names it, false where no argv asked, so no process slot holds the flag"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "HookInput", after = "ran", field = "show_input", value = "false" },
+]
+
+[[fixtures]]
+before = """
+// HookInput { raw, ran: None }
+fn f() {
+    let s = "HookInput { raw, ran: None, }";
+    let input = HookInput {
+        raw: document,
+        envelope,
+        spilled: &[],
+        ran: None,
+    };
+    let other = OtherInput {
+        raw: document,
+        ran: None,
+    };
+    let HookInput {
+        raw,
+        mut envelope,
+        spilled,
+        ran,
+    } = input;
+}
+"""
+after = """
+// HookInput { raw, ran: None }
+fn f() {
+    let s = "HookInput { raw, ran: None, }";
+    let input = HookInput {
+        raw: document,
+        envelope,
+        spilled: &[],
+        ran: None,
+        show_input: false,
+    };
+    let other = OtherInput {
+        raw: document,
+        ran: None,
+    };
+    let HookInput {
+        raw,
+        mut envelope,
+        spilled,
+        ran,
+    } = input;
+}
+"""

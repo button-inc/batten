@@ -78,7 +78,7 @@ map_path := ".serena/memories/engineering/module-map.md"
 # then undefined without it rather than vacuously clean, which is the difference
 # between could-not-look and a pass.
 map_lines := lines if {
-	lines := input.tree.lines[map_path]
+	lines = input.tree.lines[map_path]
 }
 
 # THE COULD-NOT-LOOK ARM. Reported once, and nothing else is reported with it.
@@ -156,5 +156,5 @@ test_a_path_outside_a_crate_source_is_not_a_module if {
 	count(violation) == 0 with input as tree({"docs/severity.rs", "crates/demo/tests/severity.rs"}, mapped)
 }
 
-#MUTANT-SUITE crates/batten/tests/it/module_map.rs
-#MUTANT module-map-row-unread|s@not named(basename(path))@true@|the_repositorys_own_map_is_complete
+#MUTANT-SUITE policy:policy/module-map.rego
+#MUTANT module-map-row-unread|s@not named(basename(path))@true@|test_a_module_with_a_map_row_is_clean

@@ -1,0 +1,50 @@
+requires = "^1.22"
+summary = "The landing's speculation (arming a bet, ancestry, recovering a stranded bet) takes an environment and hands it to git (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/speculation.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "arm",
+    "carries",
+    "recover",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::current_branch",
+    "crate::git::resolve_ref",
+    "crate::gitwrite::carries",
+    "crate::gitwrite::delete_ref",
+    "crate::gitwrite::reset_hard",
+    "crate::gitwrite::set_ref",
+    "arm",
+    "carries",
+    "recover",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "arm",
+    "carries",
+    "recover",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn recover(root: &Path) -> Option<String> {
+    let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root).ok()?;
+    carries(root)
+}
+pub fn carries(root: &Path) -> Option<String> {
+    crate::gitwrite::carries(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""
+after = """
+pub fn recover(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    let note = "crate::git::resolve_ref(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::resolve_ref(env, root).ok()?;
+    carries(env, root)
+}
+pub fn carries(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<String> {
+    crate::gitwrite::carries(env, root)
+}
+"""

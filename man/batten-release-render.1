@@ -1,0 +1,13 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-release-render 1  batten 
+.SH NAME
+batten\-release\-render \- Render install.sh from the committed install.lock, writing it only when a byte differs
+.SH SYNOPSIS
+\fBbatten release render\fR [\fB\-h\fR|\fB\-\-help\fR] 
+.SH DESCRIPTION
+Render install.sh from the committed install.lock, writing it only when a byte differs
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

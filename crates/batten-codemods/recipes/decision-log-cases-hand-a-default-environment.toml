@@ -1,0 +1,37 @@
+requires = "^1.22"
+summary = "The decision-log integration cases hand a default environment to the log's readers and writer they import (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/attribution_provenance.rs",
+  "crates/batten/tests/it/decision_record.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "append",
+    "load_all",
+    "shard_path",
+    "attribution_for",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn case(dir: &Path) {
+    let note = "load_all(dir)";
+    append(&dir, &dir, record).expect("append");
+    let found = attribution_for(&dir, &commit).expect("query");
+    let back = load_all(dir).unwrap();
+    let shard = shard_path(dir, dir).unwrap();
+    let kept = other::load_all(dir);
+}
+"""
+after = """
+fn case(dir: &Path) {
+    let note = "load_all(dir)";
+    append(&batten_ambient::host::HostEnv::default(), &dir, &dir, record).expect("append");
+    let found = attribution_for(&batten_ambient::host::HostEnv::default(), &dir, &commit).expect("query");
+    let back = load_all(&batten_ambient::host::HostEnv::default(), dir).unwrap();
+    let shard = shard_path(&batten_ambient::host::HostEnv::default(), dir, dir).unwrap();
+    let kept = other::load_all(dir);
+}
+"""

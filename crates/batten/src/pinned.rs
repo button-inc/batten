@@ -31,9 +31,13 @@
 //! What the pin actually provides is the difference between the `PATH` it
 //! composes and the one this process already has: 49 names here, `bats` among
 //! them. Names in directories the ambient `PATH` already carries are excluded by
-//! construction — a program you would have reached anyway is not one the pin
-//! supplies, and `cargo` drops out for exactly that reason (its directory is
-//! ambient, and `no-bare-cargo` covers it by name).
+//! construction from the DIFFERENCE. The pin's own install directories are
+//! added back (`bin_paths`, CLOUD-2904): a pin can select a program rather
+//! than place it, and the Rust toolchain's directory is the rustup proxy
+//! directory the ambient `PATH` already carries, so the difference alone
+//! dropped `cargo`. The hook reads [`provided`], which falls back to the
+//! install store itself, so the preset holds where no record was minted and
+//! no cargo-only row is needed (CLOUD-2633).
 //!
 //! **Executable regular files only.** An install directory is often an extracted
 //! archive root, so `LICENSE`, `README.md`, `docs/` and `man/` sit beside the
@@ -84,6 +88,8 @@
 //! refuses where it cannot see becomes the reason work cannot proceed, and this
 //! one would refuse every program in the project.
 
+use crate::fsio::files::FilesAt as _;
+use crate::fsio::reads::ReadsAt as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -95,6 +101,10 @@ use crate::facts::Look;
 /// [`crate::hook::ReceiptFacts`] carries one: the three-valued answer is the
 /// point, and a reader should see it named at every call site.
 pub type PinnedFacts = Look<BTreeSet<String>>;
+
+/// One run's repaired and re-resolved pin answers, by root and the pin's key
+/// as it stood ([`memoised`]); held on the run's parse cache.
+pub type Memo = std::collections::BTreeMap<(PathBuf, Option<String>), PinnedFacts>;
 
 /// The store, beside `batten-receipts/` and deliberately not inside it.
 ///
@@ -111,7 +121,7 @@ pub(crate) const STORE: &str = "batten-facts";
 /// The record's name inside [`STORE`].
 const RECORD: &str = "pinned-programs";
 
-/// The mediator this fact asks. One name, matching [`crate::rules::RequireVia`]'s
+/// The mediator this fact asks. One name, matching [`crate::config_model::RequireVia`]'s
 /// single variant — a second spelling of "which pin" is a second thing to drift.
 pub(crate) const MEDIATOR: &str = "mise";
 
@@ -163,9 +173,11 @@ pub(crate) type Stamps = Vec<(PathBuf, Option<String>)>;
 /// the same timestamp tick to show in its stamp (git's racy rule,
 /// `crate::cache::Stamp::racily_clean`). A record with no stamps is believed
 /// by its key alone.
-//MUTANT stamped-record-believes-racy|s@^    if racy {$@    if false {@|a_record_stamped_in_its_racy_window_is_hashed
-//MUTANT stamped-record-unstampable-as-absent|s@^    if stamps.iter().any(unstampable) {$@    if false {@|a_present_file_without_a_stamp_records_no_stamps
-pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
+pub(crate) fn stamped(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+    at: std::time::Duration,
+) -> Stamps {
     // UNIX ONLY. Elsewhere a stamp carries no ctime (`crate::cache::stamp`), so
     // an in-place edit that keeps the length and restores the mtime — a
     // `touch -r`, a `cp -p`, a sync tool — would read as unchanged where the
@@ -174,7 +186,7 @@ pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
     if !cfg!(unix) {
         return Stamps::new();
     }
-    let now: Vec<(PathBuf, Option<crate::cache::Stamp>)> = keyed_paths(configs)
+    let now: Vec<(PathBuf, Option<crate::cache::Stamp>)> = keyed_paths(files, configs)
         .into_iter()
         .map(|path| {
             let stamp = crate::cache::stamp(&path);
@@ -191,7 +203,7 @@ pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
         .into_iter()
         .map(|(path, stamp)| (path, stamp.map(|stamp| stamp.fields)))
         .collect();
-    if stamps.iter().any(unstampable) {
+    if stamps.iter().any(|stamp| unstampable(files, stamp)) {
         return Stamps::new();
     }
     stamps
@@ -201,16 +213,20 @@ pub(crate) fn stamped(configs: &[PathBuf], at: std::time::Duration) -> Stamps {
 /// the key's read and again after it. A keyed file that appeared, vanished or
 /// changed while the key was read would leave stamps about a different set of
 /// files than the key hashed, so stamps are recorded only where both passes
-/// agree (code review of CLOUD-2440).
-pub(crate) fn stamped_key(configs: &[PathBuf]) -> Option<(String, Stamps)> {
-    let before = stamped(configs, crate::cache::now());
-    let key = key(configs)?;
-    let after = stamped(configs, crate::cache::now());
+/// agree (code review of CLOUD-2440). Each pass is judged settled against
+/// `clock`.
+pub(crate) fn stamped_key(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+    clock: &batten_ambient::clock::Clock,
+) -> Option<(String, Stamps)> {
+    let before = stamped(files, configs, crate::cache::now(clock));
+    let key = key(files, configs)?;
+    let after = stamped(files, configs, crate::cache::now(clock));
     Some((key, settled(before, &after)))
 }
 
 /// `before`, where nothing moved between it and `after`; otherwise no stamps.
-//MUTANT stamped-record-unsettled|s@^    if before == \*after {$@    if true {@|stamps_that_moved_around_the_read_are_not_recorded
 fn settled(before: Stamps, after: &Stamps) -> Stamps {
     if before == *after {
         before
@@ -227,14 +243,15 @@ fn settled(before: Stamps, after: &Stamps) -> Stamps {
 /// nothing had changed. Recorded stamps that equal the files' stamps now prove
 /// the same in a few `stat`s; anything else — no stamps, or any one moved — is
 /// today's answer, the key recomputed from the bytes.
-//MUTANT stamped-record-never-believed|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if false {@|a_record_whose_configs_are_unchanged_is_believed_without_reading
-//MUTANT stamped-record-ignores-stamps|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if !current.iter().any(unstampable) \&\& any_present {@|a_config_edited_after_the_record_is_a_miss
-//MUTANT stamped-record-believes-unstampable|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if current == *stamps \&\& any_present {@|a_config_reappearing_without_a_stamp_is_a_miss
-//MUTANT stamped-record-believes-nothing-present|s@^        if current == \*stamps \&\& !current.iter().any(unstampable) \&\& any_present {$@        if current == *stamps \&\& !current.iter().any(unstampable) {@|a_record_over_only_absent_configs_is_a_miss
-pub(crate) fn still_keyed(configs: &[PathBuf], key: &str, stamps: &Stamps) -> bool {
+pub(crate) fn still_keyed(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+    key: &str,
+    stamps: &Stamps,
+) -> bool {
     // A record with no stamps is believed by its key alone, so it pays no stats.
     if !stamps.is_empty() {
-        let current: Stamps = keyed_paths(configs)
+        let current: Stamps = keyed_paths(files, configs)
             .into_iter()
             .map(|path| {
                 let identity = crate::cache::stat_identity(&path);
@@ -244,19 +261,23 @@ pub(crate) fn still_keyed(configs: &[PathBuf], key: &str, stamps: &Stamps) -> bo
         // Over nothing present the key is `None`, which never matched a record:
         // stamps that say every file is absent must not answer where it refused.
         let any_present = current.iter().any(|(_, identity)| identity.is_some());
-        if current == *stamps && !current.iter().any(unstampable) && any_present {
+        let all_stamped = !current.iter().any(|stamp| unstampable(files, stamp));
+        if current == *stamps && all_stamped && any_present {
             return true;
         }
     }
-    self::key(configs).as_deref() == Some(key)
+    self::key(files, configs).as_deref() == Some(key)
 }
 
 /// A file that is there but yields no stamp (a pre-epoch mtime): its stamp
 /// reads as an absent file's, and as unchanged while it is edited, so neither
 /// [`stamped`] nor [`still_keyed`] believes one. `exists` follows a link, as
 /// `crate::cache::stamp` does, so a dangling one is absent to both.
-fn unstampable((path, identity): &(PathBuf, Option<String>)) -> bool {
-    identity.is_none() && path.exists()
+fn unstampable(
+    files: &dyn crate::fsio::files::Files,
+    (path, identity): &(PathBuf, Option<String>),
+) -> bool {
+    identity.is_none() && files.exists(path)
 }
 
 /// Every file that decides the key, given the configs the pin reported.
@@ -265,7 +286,10 @@ fn unstampable((path, identity): &(PathBuf, Option<String>)) -> bool {
 /// agrees up to the first `.` — the lockfile beside the manifest, and any local
 /// overlay beside both. Sorted and deduplicated, because a key that depended on
 /// directory order would miss on a tree nothing changed.
-pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
+pub(crate) fn keyed_paths(
+    files: &dyn crate::fsio::files::Files,
+    configs: &[PathBuf],
+) -> BTreeSet<PathBuf> {
     let mut out: BTreeSet<PathBuf> = configs.iter().cloned().collect();
     for config in configs {
         let (Some(dir), Some(stem)) =
@@ -274,7 +298,7 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
             continue;
         };
         let prefix = stem.split('.').next().unwrap_or(stem);
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = files.read_dir_at(dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -282,7 +306,7 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if name.split('.').next() == Some(prefix) && entry.path().is_file() {
+            if name.split('.').next() == Some(prefix) && files.is_file(&entry.path()) {
                 out.insert(entry.path());
             }
         }
@@ -301,16 +325,22 @@ pub(crate) fn keyed_paths(configs: &[PathBuf]) -> BTreeSet<PathBuf> {
 /// project with a manifest and no lockfile is a real project. Every member
 /// absent is a different answer, and is `None`: a key over nothing would file
 /// every project's set under one name.
-//MUTANT pinned-key-unframed-absence|s@^            Err(_) => owned.push((path_bytes, None)),$@            Err(_) => owned.push((path_bytes, Some(b"-".to_vec()))),@|an_absent_member_never_collides_with_a_present_one
-pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
+pub(crate) fn key(files: &dyn crate::fsio::files::Files, configs: &[PathBuf]) -> Option<String> {
     let mut owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
     let mut any = false;
-    for path in keyed_paths(configs) {
+    for path in keyed_paths(files, configs) {
         let path_bytes = path.to_string_lossy().into_owned().into_bytes();
-        match std::fs::read(&path) {
+        match files.source_bytes_at(&path) {
             Ok(bytes) => {
                 any = true;
                 owned.push((path_bytes, Some(bytes)));
+            }
+            // A DIRECTORY IS PRESENT BY ITS PATH (CLOUD-2904): an install's
+            // version directory keys the record by being there, and one added
+            // or removed moves the path set the key hashes.
+            Err(_) if files.is_dir(&path) => {
+                any = true;
+                owned.push((path_bytes, Some(Vec::new())));
             }
             // An absent member contributes a stable token, so a lockfile that
             // appears LATER changes the key rather than being absorbed by it.
@@ -337,8 +367,8 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
 }
 
 /// Where the record lives for `root`'s checkout.
-fn record_path(root: &Path) -> Option<PathBuf> {
-    crate::git::git_dir(root)
+fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    crate::git::store_git_dir(env, root)
         .ok()
         .map(|dir| dir.join(STORE).join(RECORD))
 }
@@ -350,20 +380,24 @@ fn record_path(root: &Path) -> Option<PathBuf> {
 /// trusted a little — it is an answer about a different toolchain, and reading
 /// it would be the fact model's own could-not-look-as-a-pass failure.
 #[must_use]
-pub fn cached(root: &Path) -> PinnedFacts {
-    let Some(path) = record_path(root) else {
+pub fn cached(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> PinnedFacts {
+    let Some(path) = record_path(env, root) else {
         return Look::CouldNotLook;
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = files.source_text_at(path) else {
         return Look::CouldNotLook;
     };
-    let Ok(record) = serde_json::from_str::<Record>(&text) else {
+    let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {
         return Look::CouldNotLook;
     };
     // Recomputed from the RECORDED configs rather than by asking the pin again,
     // which is what keeps this function free of the `Effect` its own doc says it
     // may not pay.
-    if !still_keyed(&record.configs, &record.key, &record.stamps) {
+    if !still_keyed(files, &record.configs, &record.key, &record.stamps) {
         return Look::CouldNotLook;
     }
     // An EMPTY recorded set is could-not-look rather than "the pin provides
@@ -395,8 +429,12 @@ pub fn cached(root: &Path) -> PinnedFacts {
 /// A record that cannot be located at all is not stale: it is absent, which this
 /// reports as `false` for the same reason the fact allows on could-not-look.
 #[must_use]
-pub fn record_is_stale(root: &Path) -> bool {
-    record_exists(root) && matches!(cached(root), Look::CouldNotLook)
+pub fn record_is_stale(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    record_exists(files, env, root) && matches!(cached(files, env, root), Look::CouldNotLook)
 }
 
 // THE OBLIGATION IS BOUND HERE, AND THE SWEEP NOW APPLIES IT (CLOUD-1371, then
@@ -418,8 +456,6 @@ pub fn record_is_stale(root: &Path) -> bool {
 // on a predicate nobody wrote for it. The census reported it `uncovered` the
 // moment the opener widened — a row declared, swept by nothing — which is the
 // arm that would otherwise have read as coverage.
-//MUTANT-SUITE crates/batten/tests/it/pinned_programs.rs
-//MUTANT absent-record-unrepaired|s@^    record_exists(root) && matches!(cached(root), Look::CouldNotLook)$@    false@|an_absent_record_is_not_stale_and_says_so_separately
 
 /// Whether a record is on disk at all, whatever it says (CLOUD-1371).
 ///
@@ -428,8 +464,12 @@ pub fn record_is_stale(root: &Path) -> bool {
 /// the same file through the same helper rather than spelling the path a second
 /// time. Never spawns and never parses: presence is all it claims.
 #[must_use]
-pub fn record_exists(root: &Path) -> bool {
-    record_path(root).is_some_and(|path| path.is_file())
+pub fn record_exists(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    record_path(env, root).is_some_and(|path| files.is_file(&path))
 }
 
 /// Ask the pin, record the answer, and return it. Spawns.
@@ -439,14 +479,25 @@ pub fn record_exists(root: &Path) -> bool {
 /// failure to answer: the caller still gets the resolved set, and the next
 /// session resolves again.
 #[must_use]
-pub fn refresh(root: &Path) -> PinnedFacts {
-    let resolved = resolve(root);
+pub fn refresh(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> PinnedFacts {
+    let resolved = resolve(files, env, root);
     if let Look::Is(programs) = &resolved {
         // Discarded deliberately: a record that could not be written is not a
         // failure to answer. The caller still gets the resolved set, and the next
         // session resolves again — which is the same could-not-look the reader
         // already handles.
-        let _recorded = record(root, &configs(root), programs);
+        let recorded = record(files, env, root, &configs(files, env, root), programs);
+        // A RECORD THAT CANNOT BE REWRITTEN IS REMOVED, never left stale: it
+        // already answers nothing, and a stale one reads as a lapse to repair
+        // on every later spawn (CLOUD-2904, once `resolve` read the install
+        // store and stopped failing where nothing could key a record).
+        if !recorded && let Some(path) = record_path(env, root) {
+            let _removed = files.remove_file_at(path);
+        }
     }
     resolved
 }
@@ -463,8 +514,13 @@ pub fn refresh(root: &Path) -> PinnedFacts {
 ///
 /// Both share the one memo, so a root that asks either way asks once.
 #[must_use]
-pub fn re_resolved(root: &Path) -> PinnedFacts {
-    memoised(root, refresh)
+pub fn re_resolved(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    memo: &std::sync::Mutex<Memo>,
+    root: &Path,
+) -> PinnedFacts {
+    memoised(files, env, memo, root, |root| refresh(files, env, root))
 }
 
 /// [`refresh`], at most once per root per process, and only where a record
@@ -487,7 +543,12 @@ pub fn re_resolved(root: &Path) -> PinnedFacts {
 /// A poisoned lock answers could-not-look rather than panicking: this is a repair,
 /// and a repair that kills the run is worse than one that declines.
 #[must_use]
-pub fn repaired(root: &Path) -> PinnedFacts {
+pub fn repaired(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    memo: &std::sync::Mutex<Memo>,
+    root: &Path,
+) -> PinnedFacts {
     // NO RECORD IS NOT A STALE ONE, and this narrowing is what keeps the EAGER
     // repair from being a spawn storm. `cached` answers could-not-look for two
     // very different trees: one whose record stopped validating, and one that
@@ -508,10 +569,29 @@ pub fn repaired(root: &Path) -> PinnedFacts {
     // as absent for the rest of the session. That case is [`re_resolved`]'s, off
     // a spawn that has already failed, where the cost is bounded by rarity
     // instead of by this guard.
-    if !record_is_stale(root) {
+    if !(record_is_stale(files, env, root) || record_lapsed(files, env, root)) {
         return Look::CouldNotLook;
     }
-    re_resolved(root)
+    re_resolved(files, env, memo, root)
+}
+
+/// Whether this checkout's record is absent where session setup has already
+/// filed facts beside it (CLOUD-2904): a mint that failed, not a tree that
+/// never had one.
+///
+/// Measured 4 Dec: `batten-facts/` held `task-argv` and no `pinned-programs`,
+/// so for the whole session `pin table other` refused nothing and a bare
+/// `jq` ran 1.7 against the pin's 1.8.2. The [`repaired`] guard skips an
+/// absent record because a fixture has none and asking there stormed the
+/// suite; a fixture has no [`STORE`] directory either, so the store's
+/// existence is what separates the two without a spawn.
+fn record_lapsed(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    record_path(env, root)
+        .is_some_and(|path| !files.exists(&path) && path.parent().is_some_and(Path::is_dir))
 }
 
 /// [`refresh`] behind the shared per-root memo.
@@ -528,13 +608,27 @@ pub fn repaired(root: &Path) -> PinnedFacts {
 /// ONE MEMO FOR BOTH ENTRY POINTS, so a root that asks eagerly and then lazily —
 /// or the reverse — still asks the pin once. Two memos would make the bound
 /// depend on which door the caller came through.
-fn memoised(root: &Path, ask: impl FnOnce(&Path) -> PinnedFacts) -> PinnedFacts {
-    static MEMO: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<PathBuf, PinnedFacts>>,
-    > = std::sync::OnceLock::new();
-    let memo = MEMO.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()));
+///
+/// KEYED BY THE PIN AS IT STANDS TOO (CLOUD-2904): by root alone, a pin edited
+/// within one process (an in-process case rewriting `rust-toolchain.toml`, or
+/// an install landing) was answered with the toolchain it named before. The
+/// key is the one the on-disk record is checked against, [`key`] over
+/// [`configs`], so the memo is never older than the record it stands in for.
+///
+/// HELD ON THE RUN (CLOUD-2904 AU30): `memo` is the run's
+/// ([`crate::run_cache::ParseCache::memo`]), so two runs in one process —
+/// two in-process cases, a lap and its hook — never answer from each other's
+/// repair.
+fn memoised(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    memo: &std::sync::Mutex<Memo>,
+    root: &Path,
+    ask: impl FnOnce(&Path) -> PinnedFacts,
+) -> PinnedFacts {
+    let at = (root.to_path_buf(), key(files, &configs(files, env, root)));
     if let Ok(seen) = memo.lock()
-        && let Some(answer) = seen.get(root)
+        && let Some(answer) = seen.get(&at)
     {
         return answer.clone();
     }
@@ -554,14 +648,14 @@ fn memoised(root: &Path, ask: impl FnOnce(&Path) -> PinnedFacts) -> PinnedFacts 
     // engine bookkeeping under `$GIT_DIR`, keyed so a non-matching one is never
     // read, and the next resolvable state writes a fresh one.
     if matches!(resolved, Look::CouldNotLook)
-        && let Some(path) = record_path(root)
+        && let Some(path) = record_path(env, root)
     {
         // Discarded for `record`'s reason: a file that could not be removed is
         // not a failure to answer. The reading stays could-not-look either way.
-        let _removed = std::fs::remove_file(path);
+        let _removed = files.remove_file_at(path);
     }
     if let Ok(mut seen) = memo.lock() {
-        seen.insert(root.to_owned(), resolved.clone());
+        seen.insert(at, resolved.clone());
     }
     resolved
 }
@@ -579,8 +673,19 @@ fn memoised(root: &Path, ask: impl FnOnce(&Path) -> PinnedFacts) -> PinnedFacts 
 /// difference between "recorded" and "resolved", and a caller asserting the first
 /// should not have to infer it.
 #[must_use]
-pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> bool {
-    let (Some((key, stamps)), Some(path)) = (stamped_key(configs), record_path(root)) else {
+pub fn record(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+    configs: &[PathBuf],
+    programs: &BTreeSet<String>,
+) -> bool {
+    // THE HOST'S CLOCK, never the run's: it judges whether file times the
+    // kernel stamped have settled, and the kernel stamps by the host's.
+    let clock = batten_ambient::clock::Clock::host();
+    let (Some((key, stamps)), Some(path)) =
+        (stamped_key(files, configs, &clock), record_path(env, root))
+    else {
         return false;
     };
     let record = Record {
@@ -589,107 +694,224 @@ pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> 
         programs: programs.clone(),
         stamps,
     };
-    let Ok(body) = serde_json::to_string(&record) else {
+    let Ok(body) = batten_facts::json::to_string(&record) else {
         return false;
     };
     if let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_err()
+        && files.create_dir_all_at(parent).is_err()
     {
         return false;
     }
-    crate::durable::replace(path, body).is_ok()
+    files.replace_at(path, body).is_ok()
 }
 
-/// The files the pin reports as configuring it. Spawns.
-///
-/// Asked rather than assumed, which is the whole of this module's answer to
-/// non-negotiable rule 1: the core learns which files key the answer from the
-/// thing that reads them, so no consuming project's artifact name is written
-/// here. An empty answer is a real one — a directory the pin does not configure
-/// — and produces no key, hence no record.
+/// The paths that key the pin's record, READ, NEVER ASKED of the pin's runner
+/// (CLOUD-2904): the checkout's toolchain pin, by its bytes, and each tool
+/// version the install store holds, by its path. A changed channel, or an
+/// install added or removed, moves the key; spawning the runner to list its
+/// configuration stat'ed its whole install store. Nothing present is a real
+/// answer, and keys no record.
 #[must_use]
-pub fn configs(root: &Path) -> Vec<PathBuf> {
-    let Some(out) = mediator(root, &["config", "ls", "--json"]) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&out) else {
-        return Vec::new();
-    };
-    parsed
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row.get("path").and_then(serde_json::Value::as_str))
-                .map(PathBuf::from)
-                .collect()
-        })
+pub fn configs(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> Vec<PathBuf> {
+    let pin = root.join("rust-toolchain.toml");
+    let mut paths: Vec<PathBuf> = files.is_file(&pin).then_some(pin).into_iter().collect();
+    paths.extend(installed_versions(files, &install_store(env)));
+    paths
+}
+
+/// Every `<tool>/<version>` directory under the install store `installs`,
+/// sorted; empty where it cannot be read.
+fn installed_versions(files: &dyn crate::fsio::files::Files, installs: &Path) -> Vec<PathBuf> {
+    let mut versions: Vec<PathBuf> = directories_in(files, installs)
+        .iter()
+        .flat_map(|tool| directories_in(files, tool))
+        .collect();
+    versions.sort();
+    versions
+}
+
+/// The directories directly under `dir`, sorted; none where it cannot be read.
+fn directories_in(files: &dyn crate::fsio::files::Files, dir: &Path) -> Vec<PathBuf> {
+    files
+        .list(dir)
         .unwrap_or_default()
+        .iter()
+        .map(|name| dir.join(name))
+        .filter(|path| files.is_dir(path))
+        .collect()
 }
 
-/// Run the mediator and hand back its stdout, or `None` on any failure.
+/// Whether this process stands OUTSIDE the toolchain the checkout at `root`
+/// pins: its `rust-toolchain.toml` names a channel, and `RUSTUP_TOOLCHAIN`
+/// here is unset or names another (CLOUD-2904).
 ///
-/// One spawn site for both questions this module asks, so the `Cost::Effect`
-/// classification has exactly one place to be true of.
-fn mediator(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this fact IS Cost::Effect — resolving it runs the mediator, which is the classification rather than an accident of it (CLOUD-1028). It is why `cached` exists and why the mediated path never reaches this function"
-    )]
-    let spawned = std::process::Command::new(MEDIATOR)
-        .args(args)
-        .current_dir(root)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .ok()?;
-    spawned.status.success().then_some(spawned.stdout)
+/// THE TOOLCHAIN A STEP RUNS MUST NOT DEPEND ON HOW BATTEN WAS LAUNCHED. A pin
+/// can select a program rather than place it: the Rust toolchain is chosen by
+/// `RUSTUP_TOOLCHAIN` through rustup's proxy, which the ambient `PATH` already
+/// carries, so a `batten` started outside the pin found `cargo` and `rustc`
+/// there and ran rustup's default instead of the pinned release. The key's
+/// `rustc -vV` probe and the compile then agreed with each other and not with
+/// the pin, and a lap answered `lint:clippy:base` from a red compiled under
+/// that default.
+///
+/// READ, NEVER ASKED: the pin file is read a line at a time. Asking the
+/// mediator for its whole composed environment stat'ed 14,055 files of its
+/// installs per process, and batten work is never routed through it; a
+/// pinned variable other than the toolchain is no longer compared.
+///
+/// Asked every time. No pin answers `false`: could-not-look never reroutes a
+/// spawn.
+///
+/// NEVER CACHED FOR THE PROCESS (CLOUD-2904): a memo keyed by root answered a
+/// second in-process run with the first's verdict, though each run states its
+/// own `RUSTUP_TOOLCHAIN` and a case may rewrite the pin. Both reads are a
+/// line of one file and one variable.
+#[must_use]
+pub fn outside(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> bool {
+    outside_of(
+        toolchain_pin(files, root).as_deref(),
+        env.var("RUSTUP_TOOLCHAIN").as_deref(),
+    )
 }
 
-/// The composed environment, as the mediator reports it.
-fn composed_path(root: &Path) -> Option<String> {
-    let parsed: serde_json::Value =
-        serde_json::from_slice(&mediator(root, &["env", "--json"])?).ok()?;
-    parsed
-        .get("PATH")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
+/// Whether a process whose `RUSTUP_TOOLCHAIN` is `here` stands outside the
+/// pinned channel `pinned`. Pure, so the decision is a case of its own.
+fn outside_of(pinned: Option<&str>, here: Option<&str>) -> bool {
+    pinned.is_some_and(|pinned| here != Some(pinned))
+}
+
+/// The channel the checkout at `root` pins, from its `rust-toolchain.toml`.
+fn toolchain_pin(files: &dyn crate::fsio::files::Files, root: &Path) -> Option<String> {
+    toolchain_channel(files, &root.join("rust-toolchain.toml"))
+}
+
+/// A runner and the arguments that precede the program's own.
+pub type Route = (&'static str, Vec<String>);
+
+/// The argv that runs `program` under the pinned toolchain from outside it:
+/// rustup's own `run <channel>` (CLOUD-2904), never the pin's runner. `None`
+/// for a program the toolchain does not select, or where no channel is pinned.
+#[must_use]
+pub fn routed(files: &dyn crate::fsio::files::Files, root: &Path, program: &str) -> Option<Route> {
+    if !TOOLCHAIN_PROGRAMS.contains(&program) {
+        return None;
+    }
+    let channel = toolchain_pin(files, root)?;
+    Some((
+        "rustup",
+        vec!["run".to_owned(), channel, program.to_owned()],
+    ))
+}
+
+/// The programs the pin provides, as a mediated call reads them (CLOUD-2633):
+/// the minted record, else every program the mediator's install store holds.
+///
+/// THE STORE IS READ, NEVER ASKED, so this costs no spawn and has nothing to
+/// lapse. Measured 4 Dec: the session-start mint failed, the record was never
+/// written, and for the whole session `pin table other` refused nothing — a
+/// bare `jq` ran 1.7 against the pin's 1.8.2. A program the mediator installed
+/// is one it provides, whatever the record says; `cached` keeps its own
+/// meaning, minted or not, for `doctor`.
+#[must_use]
+pub fn provided(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    root: &Path,
+) -> PinnedFacts {
+    match cached(files, env, root) {
+        Look::CouldNotLook => {
+            let installed = installed_programs(files, &installs_dir(env));
+            if installed.is_empty() {
+                Look::CouldNotLook
+            } else {
+                Look::Is(installed)
+            }
+        }
+        known => known,
+    }
+}
+
+/// The mediator's install store: `$MISE_DATA_DIR/installs`, else
+/// `$XDG_DATA_HOME/mise/installs`, else `~/.local/share/mise/installs`.
+fn installs_dir(env: &batten_ambient::host::HostEnv) -> PathBuf {
+    install_store(env)
+}
+
+/// Where the pin's install store holds the program `name`: the first
+/// executable of that name among its tools' directories, or `None`.
+#[must_use]
+pub fn installed_program(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    name: &str,
+) -> Option<PathBuf> {
+    install_dirs(files, &install_store(env))
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| executable(path))
+}
+
+/// The pin's install store, for a pointer naming where a pinned program lives.
+#[must_use]
+pub fn install_store(env: &batten_ambient::host::HostEnv) -> PathBuf {
+    let var = |name: &str| env.var(name).filter(|value| !value.is_empty());
+    var("MISE_DATA_DIR")
+        .map(PathBuf::from)
+        .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))
+        .or_else(|| var("HOME").map(|home| PathBuf::from(home).join(".local/share").join(MEDIATOR)))
+        .unwrap_or_default()
+        .join("installs")
+}
+
+/// Every executable an install store holds: under `<tool>/<version>/`, its
+/// `bin/`, and one level of subdirectory with its own `bin/` — the depths the
+/// store's archives extract to (`.mise-bins/`, `cargo-dist-<target>/`). A
+/// version that is a link (Rust's is the rustup proxy directory) is followed.
+fn installed_programs(files: &dyn crate::fsio::files::Files, installs: &Path) -> BTreeSet<String> {
+    programs_in(files, &install_dirs(files, installs))
+}
+
+/// Every directory the install store keeps programs in: each tool version's
+/// own directory and its `bin/`, one level of nesting deep.
+fn install_dirs(files: &dyn crate::fsio::files::Files, installs: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for tool in directories_in(files, installs) {
+        for version in directories_in(files, &tool) {
+            dirs.push(version.join("bin"));
+            for nested in directories_in(files, &version) {
+                dirs.push(nested.join("bin"));
+                dirs.push(nested);
+            }
+            dirs.push(version);
+        }
+    }
+    dirs
 }
 
 /// Resolve the set by asking the mediator.
-fn resolve(root: &Path) -> PinnedFacts {
-    let Some(composed) = composed_path(root) else {
-        return Look::CouldNotLook;
-    };
-    let ambient = std::env::var("PATH").unwrap_or_default();
-    let added = added_directories(&composed, &ambient);
-    // NOTHING ADDED IS COULD-NOT-LOOK, NOT AN EMPTY ANSWER. The honest reading
-    // of an identical composed and ambient PATH is that this process is already
-    // running under the pin, so the difference cannot see what the pin supplies
-    // — which is a failure to look, and reporting it as "the pin provides
-    // nothing" would silently disarm every predicate built on this fact.
-    if added.is_empty() {
-        return Look::CouldNotLook;
-    }
-    let programs = programs_in(&added);
+/// Resolve the set by READING the install store, never by asking the
+/// mediator (CLOUD-2904): batten work is never routed through the pin's
+/// runner. Asking it (`env --json`, `bin-paths`) stat'ed 14,055 files of its
+/// installs per process. An empty store is could-not-look, as before.
+fn resolve(
+    files: &dyn crate::fsio::files::Files,
+    env: &batten_ambient::host::HostEnv,
+    _root: &Path,
+) -> PinnedFacts {
+    let programs = installed_programs(files, &installs_dir(env));
     if programs.is_empty() {
         Look::CouldNotLook
     } else {
         Look::Is(programs)
     }
-}
-
-/// The directories the composed `PATH` has and the ambient one does not.
-///
-/// Pure, and separated from the spawn for that reason: the interesting decision
-/// here is the difference, and a test that had to install a toolchain to reach
-/// it would be asserting its own premise (`rules/rust.md`).
-fn added_directories(composed: &str, ambient: &str) -> Vec<PathBuf> {
-    let already: BTreeSet<&str> = ambient.split(':').filter(|dir| !dir.is_empty()).collect();
-    composed
-        .split(':')
-        .filter(|dir| !dir.is_empty() && !already.contains(dir))
-        .map(PathBuf::from)
-        .collect()
 }
 
 /// The executable regular files in `dirs`, by name.
@@ -698,10 +920,10 @@ fn added_directories(composed: &str, ambient: &str) -> Vec<PathBuf> {
 /// be root, where a permission test decides nothing. What it distinguishes is a
 /// program from the `LICENSE` and `README.md` an extracted archive leaves beside
 /// one — six of the 49 names on this checkout.
-fn programs_in(dirs: &[PathBuf]) -> BTreeSet<String> {
+fn programs_in(files: &dyn crate::fsio::files::Files, dirs: &[PathBuf]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = files.read_dir_at(dir) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -711,7 +933,7 @@ fn programs_in(dirs: &[PathBuf]) -> BTreeSet<String> {
             // A symlink is followed rather than skipped: a shim directory is
             // links to real binaries, and reading the link as "not a file" would
             // empty the set on exactly the layout the pin most often produces.
-            if kind.is_dir() {
+            if kind == crate::fsio::files::Kind::Dir {
                 continue;
             }
             if !executable(&entry.path()) {
@@ -734,10 +956,86 @@ fn executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| crate::git::executable_bit_or(&meta, meta.is_file()))
 }
 
+/// The programs a toolchain line may name: the rustup toolchain's own.
+pub(crate) const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
+
+/// The channel the `rust-toolchain.toml` at `pin` names: `[toolchain]
+/// channel`, read a line at a time and stopped at it, never the whole file
+/// (`rules/rust.md` "Governing principles").
+pub(crate) fn toolchain_channel(
+    files: &dyn crate::fsio::files::Files,
+    pin: &Path,
+) -> Option<String> {
+    use std::io::BufRead as _;
+    let file = std::io::BufReader::new(files.open(pin).ok()?);
+    let mut in_toolchain = false;
+    for line in file.lines() {
+        let line = line.ok()?;
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_toolchain = line == "[toolchain]";
+            continue;
+        }
+        if in_toolchain && line.starts_with("channel") {
+            let entry: toml::Table = line.parse().ok()?;
+            return entry.get("channel")?.as_str().map(str::to_owned);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
+    /// AU30: a repaired pin is one run's answer. Two runs in one process each
+    /// own a parse cache, so the second run asks the toolchain afresh rather
+    /// than reading the first run's memo, while one run never asks twice.
+    #[test]
+    fn a_runs_pin_memo_is_never_another_runs() {
+        let root = Path::new("/memory/pinned-two-runs");
+        let asked = std::cell::Cell::new(0_u32);
+        let spy = |_: &Path| {
+            asked.set(asked.get() + 1);
+            Look::Is(BTreeSet::from(["cargo".to_owned()]))
+        };
+        let first = crate::run_cache::ParseCache::off();
+        let second = crate::run_cache::ParseCache::off();
+
+        let once = memoised(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            first.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
+            root,
+            spy,
+        );
+        let again = memoised(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            first.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
+            root,
+            spy,
+        );
+        assert_eq!(asked.get(), 1, "one run asks the toolchain once");
+        assert_eq!(once, again, "and answers from its memo after");
+
+        let other = memoised(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            second.memo::<std::sync::Mutex<crate::pinned::Memo>>(),
+            root,
+            spy,
+        );
+        assert_eq!(
+            asked.get(),
+            2,
+            "another run never reads the first run's memo"
+        );
+        assert_eq!(other, once);
+    }
+
+    #[cfg(test)]
     /// CLOUD-2315: an absent member and a present member holding the absence
     /// token's bytes are two different keys. Unframed, both concatenated to the
     /// same material, so a record keyed over one answered for the other.
@@ -747,12 +1045,13 @@ mod tests {
         reason = "a fixture that cannot be written is a broken test"
     )]
     fn an_absent_member_never_collides_with_a_present_one() {
-        let dir = crate::scratch::scratch("pinned-key");
-        std::fs::write(dir.join("a.cfg"), "A").expect("a");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-key");
+        memory.write_at(dir.join("a.cfg"), "A").expect("a");
         let configs = vec![dir.join("a.cfg"), dir.join("b.cfg")];
-        let absent = key(&configs);
-        std::fs::write(dir.join("b.cfg"), "-").expect("b");
-        let present = key(&configs);
+        let absent = key(&memory, &configs);
+        memory.write_at(dir.join("b.cfg"), "-").expect("b");
+        let present = key(&memory, &configs);
         assert!(
             absent.is_some() && present.is_some(),
             "one member present keys"
@@ -771,7 +1070,8 @@ mod tests {
         let dir = crate::scratch::scratch(name);
         std::fs::write(dir.join("tools.toml"), "[tools]\n").expect("manifest");
         let configs = vec![dir.join("tools.toml")];
-        let later = crate::cache::now() + std::time::Duration::from_hours(1);
+        let later = crate::cache::now(&batten_ambient::clock::Clock::host())
+            + std::time::Duration::from_hours(1);
         (dir, configs, later)
     }
 
@@ -780,13 +1080,13 @@ mod tests {
     #[test]
     fn a_record_whose_configs_are_unchanged_is_believed_without_reading() {
         let (dir, configs, later) = manifest("pinned-stamped-hit");
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         // `cfg!`, not `#[cfg]`: the off-unix arm is what the windows leg runs,
         // and it is the only thing that sees the unix-only guard removed.
         if cfg!(unix) {
             assert!(!stamps.is_empty(), "the premise: stamps were recorded");
             assert!(
-                still_keyed(&configs, "not-the-key", &stamps),
+                still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
                 "unchanged stamps are believed without recomputing the key"
             );
         } else {
@@ -812,16 +1112,16 @@ mod tests {
             .write(true)
             .open(&configs[0])
             .expect("manifest")
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
+            .set_modified(batten_ambient::clock::real::wall() - std::time::Duration::from_secs(10))
             .expect("backdated mtime");
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         if cfg!(unix) {
             assert!(!stamps.is_empty(), "the premise: stamps were recorded");
         }
         // The same length, so only the times tell the edit apart.
         std::fs::write(&configs[0], "[tasks]\n").expect("edit");
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "an edited manifest falls through to the key, which refuses"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -838,9 +1138,9 @@ mod tests {
         let (dir, configs, _) = manifest("pinned-stamped-racy");
         // The file's own change time, not the clock, so a slow runner stays racy.
         let at = crate::cache::stamp(&configs[0]).expect("stamp").changed;
-        let stamps = stamped(&configs, at);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, at);
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "racy stamps are not recorded, so the key decides"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -866,7 +1166,7 @@ mod tests {
             "the premise: the file yields no stamp"
         );
         assert!(
-            stamped(&configs, later).is_empty(),
+            stamped(&batten_fsio::disk::Disk, &configs, later).is_empty(),
             "an unstampable present file withholds every stamp"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -894,12 +1194,12 @@ mod tests {
     fn a_record_over_only_absent_configs_is_a_miss() {
         let (dir, configs, later) = manifest("pinned-stamped-all-absent");
         std::fs::remove_file(&configs[0]).expect("remove");
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         if cfg!(unix) {
             assert_eq!(stamps, vec![(configs[0].clone(), None)], "the premise");
         }
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "nothing present is never a hit"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -918,7 +1218,7 @@ mod tests {
         // not the nothing-present rule that refuses.
         let overlay = dir.join("overlay.toml");
         configs.push(overlay.clone());
-        let stamps = stamped(&configs, later);
+        let stamps = stamped(&batten_fsio::disk::Disk, &configs, later);
         if cfg!(unix) {
             assert!(
                 stamps.contains(&(overlay.clone(), None)),
@@ -937,7 +1237,7 @@ mod tests {
             "the premise: the overlay yields no stamp"
         );
         assert!(
-            !still_keyed(&configs, "not-the-key", &stamps),
+            !still_keyed(&batten_fsio::disk::Disk, &configs, "not-the-key", &stamps),
             "a present file without a stamp is not the absent one recorded"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -962,16 +1262,16 @@ mod tests {
         reason = "a fixture that cannot be written is a broken test"
     )]
     fn a_config_keys_the_files_sharing_its_stem_and_nothing_else() {
-        let dir = crate::scratch::scratch("pinned-keyed-paths");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-keyed-paths");
         for file in ["tool.toml", "tool.lock", "other.txt"] {
-            std::fs::write(dir.join(file), file).expect("file");
+            memory.write_at(dir.join(file), file).expect("file");
         }
-        std::fs::create_dir_all(dir.join("tool.d")).expect("dir");
+        memory.create_dir_all_at(dir.join("tool.d")).expect("dir");
         assert_eq!(
-            keyed_paths(&[dir.join("tool.toml")]),
+            keyed_paths(&memory, &[dir.join("tool.toml")]),
             BTreeSet::from([dir.join("tool.lock"), dir.join("tool.toml")])
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Only an executable regular file is a program: not the README an archive
@@ -998,7 +1298,10 @@ mod tests {
         } else {
             BTreeSet::from(["README".to_owned(), "tool".to_owned()])
         };
-        assert_eq!(programs_in(std::slice::from_ref(&dir)), expected);
+        assert_eq!(
+            programs_in(&batten_fsio::disk::Disk, std::slice::from_ref(&dir)),
+            expected
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1015,41 +1318,330 @@ mod tests {
         let config = root.join("pin.toml");
         std::fs::write(&config, "before").expect("config");
         assert!(record(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
             &root,
             std::slice::from_ref(&config),
             &BTreeSet::from(["tool".to_owned()])
         ));
         std::fs::write(&config, "after").expect("config");
-        assert!(record_is_stale(&root), "the premise: the record is stale");
-        let _ = repaired(&root);
-        assert!(!record_is_stale(&root));
+        assert!(
+            record_is_stale(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
+            "the premise: the record is stale"
+        );
+        let _ = repaired(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            &std::sync::Mutex::default(),
+            &root,
+        );
+        assert!(!record_is_stale(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &root
+        ));
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// THE RECORD IS FOUND UNDER THE RUN'S CEILING (27 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `record_path` discovering the repository under the process's
+    /// environment instead of the one it is handed — a run fencing its walk
+    /// with `GIT_CEILING_DIRECTORIES` then reads another repository's record.
     #[test]
-    fn the_difference_is_what_the_pin_adds() {
-        let added = added_directories("/pin/bin:/usr/bin:/tests/bats/bin", "/usr/bin");
+    fn the_record_is_found_under_the_runs_ceiling() {
+        let top = crate::scratch::scratch("pinned-record-ceiling");
+        crate::gitwrite::init_on_main(&top).expect("init");
+        let nested = top.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("nested");
+        let open = batten_ambient::host::HostEnv::default();
+        let fenced = open
+            .clone()
+            .set("GIT_CEILING_DIRECTORIES", top.join("a").to_string_lossy());
+        assert!(
+            record_path(&open, &nested).is_some(),
+            "the premise: unfenced, the walk finds the repository"
+        );
+        assert!(
+            record_path(&fenced, &nested).is_none(),
+            "under the run's ceiling the walk stops short of the repository"
+        );
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// An absent record beside other filed facts is a lapsed mint, and one
+    /// with no store at all is a tree that never had one (CLOUD-2904).
+    ///
+    /// Fails by: the lapse unread (the gate off for a whole session after one
+    /// failed mint), or a fixture with no store read as lapsed (the spawn storm
+    /// the narrowing exists to prevent).
+    #[test]
+    fn an_absent_record_beside_filed_facts_is_lapsed() {
+        let root = crate::scratch::scratch("pinned-lapsed");
+        crate::gitwrite::init_on_main(&root).expect("init");
+        assert!(
+            !record_lapsed(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
+            "no store: a fixture, not a lapse"
+        );
+        let store = record_path(&batten_ambient::host::HostEnv::default(), &root)
+            .and_then(|path| path.parent().map(Path::to_path_buf))
+            .expect("the store");
+        std::fs::create_dir_all(&store).expect("store");
+        std::fs::write(store.join("task-argv"), "").expect("a sibling fact");
+        assert!(
+            record_lapsed(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
+            "a store with no record: a failed mint"
+        );
+        std::fs::write(store.join(RECORD), "").expect("the record");
+        assert!(
+            !record_lapsed(
+                &batten_fsio::disk::Disk,
+                &batten_ambient::host::HostEnv::default(),
+                &root
+            ),
+            "a record on disk is not lapsed"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every program the install store holds is provided, at the depths its
+    /// archives extract to, through a linked version (CLOUD-2633).
+    ///
+    /// Fails by: a linked version unread (Rust's toolchain, the one pinned
+    /// program also on the ambient `PATH`, dropping out again), a nested
+    /// archive's binary missed, or a non-executable named as a program.
+    #[test]
+    fn the_install_store_names_every_program_it_holds() {
+        let root = crate::scratch::scratch("pinned-installs");
+        let installs = root.join("installs");
+        let exe = |path: &Path| {
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+            std::fs::write(path, "").expect("file");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                    .expect("mode");
+            }
+        };
+        exe(&installs.join("aqua-jqlang-jq/1.8.2/jq"));
+        exe(&installs.join("aqua-x-cov/0.9.2/.mise-bins/cargo-llvm-cov"));
+        exe(&installs.join("node/22.0.0/bin/node"));
+        exe(&root.join("cargo-home/bin/cargo"));
+        std::fs::write(installs.join("node/22.0.0/LICENSE"), "").expect("license");
+        std::fs::create_dir_all(installs.join("rust")).expect("rust");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("cargo-home/bin"), installs.join("rust/1.100.1"))
+            .expect("link");
+        let names = installed_programs(&batten_fsio::disk::Disk, &installs);
+        for name in ["jq", "cargo-llvm-cov", "node", "cargo"] {
+            assert!(names.contains(name), "{name} missing from {names:?}");
+        }
+        assert!(!names.contains("LICENSE"), "a non-executable is no program");
+        assert!(installed_programs(&batten_fsio::disk::Disk, &root.join("absent")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The record is keyed by what the module reads, never by asking the
+    /// pin's runner (CLOUD-2904): the checkout's toolchain pin and each tool
+    /// version in the install store, so a new channel or an install added or
+    /// removed moves the key.
+    ///
+    /// Fails by: the key's paths taken from the runner (neither the pin nor
+    /// the versions listed), a version added leaving the key where it was, or
+    /// directories alone keying nothing.
+    #[test]
+    fn the_record_is_keyed_by_the_pin_and_the_installed_versions() {
+        let memory = batten_fsio::memory::Memory::new();
+        let root = memory.scratch("pinned-configs");
+        memory
+            .write_at(
+                root.join("rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"9.9.9\"\n",
+            )
+            .expect("pin");
+        let installs = root.join("installs");
+        memory
+            .create_dir_all_at(installs.join("jq").join("1.7"))
+            .expect("an install");
         assert_eq!(
-            added,
-            vec![PathBuf::from("/pin/bin"), PathBuf::from("/tests/bats/bin")]
+            installed_versions(&memory, &installs),
+            [installs.join("jq").join("1.7")]
+        );
+        let paths = |installs: &Path| {
+            let mut paths = vec![root.join("rust-toolchain.toml")];
+            paths.extend(installed_versions(&memory, installs));
+            paths
+        };
+        let before = key(&memory, &paths(&installs)).expect("the pin and an install key");
+        memory
+            .create_dir_all_at(installs.join("jq").join("1.8"))
+            .expect("another install");
+        let after = key(&memory, &paths(&installs)).expect("still keyed");
+        assert_ne!(before, after, "an install added moves the key");
+        assert!(
+            key(&memory, &installed_versions(&memory, &installs)).is_some(),
+            "installs alone, with no pin file, still key a record"
+        );
+        assert!(
+            configs(
+                &memory,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &root
+            )
+            .contains(&root.join("rust-toolchain.toml")),
+            "the checkout's pin keys the record"
         );
     }
 
+    /// THE TOOLCHAIN DEFECT, KEPT COVERED (CLOUD-2904): a process whose
+    /// `RUSTUP_TOOLCHAIN` is unset or names another release stands outside a
+    /// pinned channel, so its `cargo` runs under the pin, never rustup's
+    /// default; a matching one, or no pin, stands inside.
+    ///
+    /// Fails by: an unset variable read as inside (rustup's default compiles
+    /// the step), a match read as outside (every spawn rerouted), or a tree
+    /// with no pin rerouted at all.
     #[test]
-    fn an_ambient_directory_is_never_added() {
-        // `cargo`'s directory is on both here, which is why the fact does not
-        // carry cargo and `no-bare-cargo` still does.
-        assert!(added_directories("/root/.cargo/bin", "/root/.cargo/bin:/usr/bin").is_empty());
+    fn a_process_outside_the_pinned_channel_is_outside() {
+        assert_eq!(
+            [
+                outside_of(Some("1.100.1"), None),
+                outside_of(Some("1.100.1"), Some("stable")),
+                outside_of(Some("1.100.1"), Some("1.100.1")),
+                outside_of(None, None),
+            ],
+            [true, true, false, false]
+        );
     }
 
+    /// Two runs in one process over the same root, each stating its own
+    /// `RUSTUP_TOOLCHAIN`, each get their own verdict (CLOUD-2904).
+    ///
+    /// Fails by: a per-process memo answering the second run with the first's.
     #[test]
-    fn an_empty_component_is_not_a_directory() {
-        // A trailing or doubled `:` is a real spelling of PATH and means "this
-        // directory", which is not something the pin added.
-        assert!(added_directories(":", "").is_empty());
+    fn each_run_is_judged_against_its_own_toolchain() {
+        use batten_ambient::host::HostEnv;
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-outside-per-run");
+        memory
+            .write_at(
+                dir.join("rust-toolchain.toml"),
+                "[toolchain]\nchannel = \"1.100.1\"\n",
+            )
+            .expect("write the pin");
+        // THE TOOLCHAIN IS THE ONE THE ENVIRONMENT HANDED IN NAMES (AU30).
+        let under = |toolchain: &str| {
+            outside(
+                &memory,
+                &HostEnv::default()
+                    .sealed()
+                    .set("RUSTUP_TOOLCHAIN", toolchain),
+                &dir,
+            )
+        };
+        assert!(!under("1.100.1"), "the pinned channel is inside");
+        assert!(under("stable"), "another channel, asked second, is outside");
+    }
+
+    /// The pin's answer is asked again once the pin itself changes within the
+    /// process, and not before (CLOUD-2904).
+    ///
+    /// Fails by: a memo keyed by root alone answering the edited pin with the
+    /// toolchain it named before.
+    #[test]
+    fn an_edited_pin_is_asked_again() {
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("pinned-memo-edited");
+        let pin = |channel: &str| {
+            memory
+                .write_at(
+                    dir.join("rust-toolchain.toml"),
+                    format!("[toolchain]\nchannel = \"{channel}\"\n"),
+                )
+                .expect("write the pin");
+        };
+        let memo = std::sync::Mutex::default();
+        let answered = |name: &str| {
+            memoised(
+                &memory,
+                &batten_ambient::host::HostEnv::default().sealed(),
+                &memo,
+                &dir,
+                |_| Look::Is(BTreeSet::from([name.to_owned()])),
+            )
+        };
+        pin("1.100.0");
         assert_eq!(
-            added_directories("/pin/bin::", ""),
-            vec![PathBuf::from("/pin/bin")]
+            answered("first"),
+            answered("unasked"),
+            "an unchanged pin is asked once"
         );
+        pin("1.100.1");
+        assert_eq!(
+            answered("second"),
+            Look::Is(BTreeSet::from([String::from("second")]))
+        );
+    }
+
+    /// A toolchain program runs under the pinned channel by rustup's own
+    /// `run`, read from the checkout's pin and never asked of the runner
+    /// (CLOUD-2904); any other program, or a tree with no pin, has no route.
+    ///
+    /// Fails by: the route naming the pin's runner, another channel than the
+    /// pin's, or rerouting a program the toolchain does not select.
+    #[test]
+    fn a_toolchain_program_is_routed_by_rustup_to_the_pinned_channel() {
+        let root = crate::scratch::scratch("pinned-routed");
+        std::fs::create_dir_all(&root).expect("root");
+        assert_eq!(
+            routed(&batten_fsio::disk::Disk, &root, "cargo"),
+            None,
+            "no pin, no route"
+        );
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"9.9.9\"\n",
+        )
+        .expect("pin");
+        let words = |program: &str| {
+            routed(&batten_fsio::disk::Disk, &root, program)
+                .map(|(runner, argv)| (runner.to_owned(), argv))
+        };
+        assert_eq!(
+            [words("cargo"), words("rustc"), words("sh")],
+            [
+                Some((
+                    String::from("rustup"),
+                    vec![
+                        String::from("run"),
+                        String::from("9.9.9"),
+                        String::from("cargo")
+                    ]
+                )),
+                Some((
+                    String::from("rustup"),
+                    vec![
+                        String::from("run"),
+                        String::from("9.9.9"),
+                        String::from("rustc")
+                    ]
+                )),
+                None,
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

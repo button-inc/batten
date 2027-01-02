@@ -1,0 +1,69 @@
+requires = "^1.22"
+summary = "A hook's stamps and a lap's ask window read the run's clock (CLOUD-2904 AU30): `unix_millis`, `record_asked` and `stored_row` take it, their callers hand `&cache.clock()`; `asks_before_the_step` reads the cache its `Asked` carries"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "unix_millis",
+    "record_asked",
+    "stored_row",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "clock", test_arg = "&batten_ambient::clock::Clock::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "unix_millis",
+    "record_asked",
+    "stored_row",
+  ], from = [
+    "clock",
+  ], to = "&cache.clock()", within = [
+    "drain_advisories",
+    "record_post_tool",
+    "capture_response",
+    "record_stored",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::time::SystemTime::now",
+  ], to = "clock.wall", within = [
+    "unix_millis",
+    "record_asked",
+    "stored_row",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::time::SystemTime::now",
+  ], to = "cache.clock().wall", within = [
+    "asks_before_the_step",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn unix_millis() -> u64 {
+    let note = "std::time::SystemTime::now()";
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |at| at.as_millis() as u64)
+}
+fn drain_advisories(cache: &ParseCache, envelope: &Envelope) {
+    let at = unix_millis();
+}
+#[test]
+fn stamps() {
+    let at = unix_millis();
+}
+"""
+after = """
+fn unix_millis(clock: &batten_ambient::clock::Clock) -> u64 {
+    let note = "std::time::SystemTime::now()";
+    clock.wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |at| at.as_millis() as u64)
+}
+fn drain_advisories(cache: &ParseCache, envelope: &Envelope) {
+    let at = unix_millis(&cache.clock());
+}
+#[test]
+fn stamps() {
+    let at = unix_millis(&batten_ambient::clock::Clock::default());
+}
+"""

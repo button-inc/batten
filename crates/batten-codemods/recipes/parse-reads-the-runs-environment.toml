@@ -1,0 +1,38 @@
+requires = "^1.19"
+summary = "A parse fills the environment-backed flags from the environment it is handed, never the process's (CLOUD-2904 AU30): `cli::try_parse` takes it; the binary hands its own by name, a case a sealed one"
+edition = "2024"
+roots = [
+  "crates/batten/src/cli.rs",
+  "crates/batten/src/main.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "try_parse",
+    "cli::try_parse",
+    "crate::cli::try_parse",
+    "batten::cli::try_parse",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::open()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn try_parse(_followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cli, clap::Error> {
+    let note = "try_parse(followed, args)";
+    parser.try_parse(args)
+}
+
+fn main() {
+    let cli = batten::cli::try_parse(entry.followed(), args);
+}
+"""
+after = """
+pub fn try_parse(env: &batten_ambient::host::HostEnv, _followed: &Followed, args: &[std::ffi::OsString]) -> Result<Cli, clap::Error> {
+    let note = "try_parse(followed, args)";
+    parser.try_parse(args)
+}
+
+fn main() {
+    let cli = batten::cli::try_parse(&batten_ambient::host::HostEnv::open(), entry.followed(), args);
+}
+"""

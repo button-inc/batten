@@ -1,0 +1,25 @@
+requires = "^1.21"
+summary = "A worktree's status counts its uncommitted paths under the environment handed in (CLOUD-2904 AU30): `worktree::status` takes it and hands it to `git::uncommitted`"
+edition = "2024"
+roots = ["crates/batten/src/worktree.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "status",
+    "git::uncommitted",
+    "crate::git::uncommitted",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn status(dir: &Path) -> Result<Status> {
+    let note = "status(dir)";
+    Ok(Status { uncommitted: git::uncommitted(dir)? })
+}
+"""
+after = """
+pub fn status(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Status> {
+    let note = "status(dir)";
+    Ok(Status { uncommitted: git::uncommitted(env, dir)? })
+}
+"""

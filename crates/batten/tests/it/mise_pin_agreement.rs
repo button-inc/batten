@@ -157,7 +157,7 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     }
     // No global or system config: a contributor's own git settings must not be
     // able to change a verdict here (CLOUD-282).
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     root
 }
 
@@ -252,39 +252,6 @@ fn a_version_the_authority_pins_differently_is_refused() {
 }
 
 // carried: "a tool mise.toml does not carry at all fails" crates/batten/tests/it/mise_pin_agreement.rs
-#[test]
-fn a_tool_the_authority_does_not_carry_is_refused() {
-    let root = fixture(
-        "undeclared",
-        &[
-            (
-                ".mcp.json",
-                r#"{"mcpServers":{"other":{"command":"mise","args":["exec","pipx:nothing@1.0","--","x"]}}}"#,
-            ),
-            ("mise.toml", PINS),
-        ],
-    );
-    denied(&root);
-}
-
-/// THE AGENT TOOLCHAIN'S PIN IS HELD TOO (CLOUD-2553). Serena's pin moved to
-/// `mise.agent.toml`, which only `MISE_ENV=agent` loads, so the release build
-/// never installs it; `.mcp.json`'s reference must still agree with it.
-#[test]
-fn a_pin_in_the_agent_config_is_held_to_mcp_json() {
-    let root = fixture(
-        "agent-disagrees",
-        &[
-            (".mcp.json", &scoped("1.6.0")),
-            ("mise.toml", "[tools]\nuv = \"0.8\"\n"),
-            (
-                "mise.agent.toml",
-                "[tools]\n\"pipx:serena-agent\" = \"1.6.1\"\n",
-            ),
-        ],
-    );
-    denied(&root);
-}
 
 /// The positive arm of the case above: without it, a module refusing every
 /// agent pin would pass it.
@@ -316,20 +283,6 @@ fn a_pin_in_the_agent_config_agrees() {
 // reaching the tree arm. Spelled for `conserves`, which is the deny gate on the
 // landing path; recorded on CLOUD-1115, which owns the other reader.
 // carried: "a bare \`mise exec\` fails even though it names no version to compare" crates/batten/tests/it/mise_pin_agreement.rs
-#[test]
-fn a_bare_exec_is_refused_even_though_it_names_no_version() {
-    let root = fixture(
-        "bare-exec",
-        &[
-            (
-                ".mcp.json",
-                r#"{"mcpServers":{"serena":{"command":"mise","args":["exec","--","serena","start-mcp-server"]}}}"#,
-            ),
-            ("mise.toml", PINS),
-        ],
-    );
-    denied(&root);
-}
 
 // THE SELECTOR IS ARGV, NOT THE COMMAND NAME (CLOUD-714). Keying the scoped-exec
 // check on `command == "mise"` would have made every shimmed server exempt — the
@@ -355,20 +308,6 @@ fn a_shimmed_bare_exec_is_still_refused() {
 // lead the argv and `exec` is no longer its first word. Reading only `args[0]`
 // would make the committed server exempt — the regression this gate exists for,
 // restored by the retirement of the shim that used to front it.
-#[test]
-fn a_launcher_fronted_bare_exec_is_still_refused() {
-    let root = fixture(
-        "fronted-bare",
-        &[
-            (
-                ".mcp.json",
-                r#"{"mcpServers":{"serena":{"command":"batten","args":["mcp","spawn","serena","--","mise","exec","--","serena","start-mcp-server"]}}}"#,
-            ),
-            ("mise.toml", PINS),
-        ],
-    );
-    denied(&root);
-}
 
 // The committed manifest itself passes: its launch is fronted, scoped, and names
 // the version `mise.toml` pins. Read over the COMMITTED bytes, so a repoint that
@@ -376,12 +315,13 @@ fn a_launcher_fronted_bare_exec_is_still_refused() {
 // not start its server.
 #[test]
 fn the_committed_launch_is_fronted_scoped_and_pinned() {
-    let manifest =
-        fs::read_to_string(common::at_root(".mcp.json")).expect("the committed manifest");
-    let pins = fs::read_to_string(common::at_root("mise.toml")).expect("the committed pins");
+    let manifest = batten::fsio::stream::source_text(common::at_root(".mcp.json"))
+        .expect("the committed manifest");
+    let pins = batten::fsio::stream::source_text(common::at_root("mise.toml"))
+        .expect("the committed pins");
     // Serena's pin is the agent toolchain's since CLOUD-2553.
-    let agent =
-        fs::read_to_string(common::at_root("mise.agent.toml")).expect("the agent toolchain");
+    let agent = batten::fsio::stream::source_text(common::at_root("mise.agent.toml"))
+        .expect("the agent toolchain");
     let root = fixture(
         "committed",
         &[

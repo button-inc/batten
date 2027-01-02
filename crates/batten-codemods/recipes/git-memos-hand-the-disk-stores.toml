@@ -1,0 +1,49 @@
+requires = "^1.18"
+summary = "The git layer's on-disk memos (the roots walk, the tree-walk memo, the identity memo, the merge base, the metadata facts) hand the disk unit stores to the facts cache: `batten-core` carries no run value, so the memo's subject is the disk until the git layer carries the run's stores (AU30)"
+edition = "2024"
+roots = ["crates/batten-core/src/git.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "batten_facts::cache::read",
+    "batten_facts::cache::write",
+    "batten_facts::cache::held",
+    "batten_facts::cache::raw",
+    "batten_facts::cache::put_raw",
+    "batten_facts::cache::find",
+    "crate::cache::read",
+    "crate::cache::write",
+  ], from = [
+    "stores",
+  ], to = "&batten_facts::unit_store::OnDisk", within = [
+    "read_roots",
+    "write_roots",
+    "walk_memo_read",
+    "walk_memo_write",
+    "load",
+    "write",
+    "merge_base_kept",
+    "metadata_facts",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn read_roots(path: &Path, cache_key: &str) -> Option<RootsEntry> {
+    let note = "batten_facts::cache::read(stores, path, cache_key)"; // a decoy in a string
+    let body = batten_facts::cache::read(stores, path, cache_key)?;
+    RootsEntry::parse(&body)
+}
+fn elsewhere(stores: &dyn Stores, path: &Path) -> Option<Body> {
+    batten_facts::cache::read(stores, path, "key")
+}
+"""
+after = """
+fn read_roots(path: &Path, cache_key: &str) -> Option<RootsEntry> {
+    let note = "batten_facts::cache::read(stores, path, cache_key)"; // a decoy in a string
+    let body = batten_facts::cache::read(&batten_facts::unit_store::OnDisk, path, cache_key)?;
+    RootsEntry::parse(&body)
+}
+fn elsewhere(stores: &dyn Stores, path: &Path) -> Option<Body> {
+    batten_facts::cache::read(stores, path, "key")
+}
+"""

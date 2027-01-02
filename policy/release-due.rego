@@ -37,11 +37,11 @@
 # `kept` agrees with its rows. A trunk window that read no commit measured
 # nothing and is torn too, never quiet.
 #
-#MUTANT-SUITE crates/batten/tests/it/release_due.rs
-#MUTANT busy-main-is-due|s@^\tnot due$@\tfalse@|a_busy_main_inside_the_max_wait_holds
-#MUTANT max-wait-ignored|s@^due if kept("release-due-latest") == 0$@due if false@|the_max_wait_interrupts_a_main_that_never_goes_quiet
-#MUTANT quiet-ignored|s@^\tkept("release-due-activity") == 0$@\tfalse@|main_quiet_past_the_window_is_due
-#MUTANT torn-record-passes|s@^\tcount(whole) != count(families)$@\tfalse@|a_release_due_window_that_is_absent_or_torn_is_partial
+#MUTANT-SUITE policy:policy/release-due.rego
+#MUTANT busy-main-is-due|s@^\tnot due$@\tfalse@|test_busy_inside_the_max_wait_holds
+#MUTANT max-wait-ignored|s@^due if kept("release-due-latest") == 0$@due if false@|test_a_release_older_than_the_max_wait_is_due_on_a_busy_trunk
+#MUTANT quiet-ignored|s@^\tkept("release-due-activity") == 0$@\tfalse@|test_quiet_past_the_window_is_due
+#MUTANT torn-record-passes|s@^\tcount(whole) != count(families)$@\tfalse@|test_a_trunk_window_that_read_no_commit_is_partial
 
 # METADATA
 # description: |
@@ -71,10 +71,10 @@ present contains name if {
 # One window's closing line, as `key -> value`, or undefined where the record
 # carries anything but exactly one.
 closing(name) := fields if {
-	lines := input.tree.records[name]
+	lines = input.tree.records[name]
 	endings := [line | some line in lines; startswith(line, "window\t")]
 	count(endings) == 1
-	ending := endings[0]
+	ending = endings[0]
 	fields := {pair[0]: pair[1] |
 		some field in array.slice(split(ending, "\t"), 1, 100)
 		pair := split(field, "=")
@@ -85,7 +85,7 @@ closing(name) := fields if {
 # A count off the closing line, or undefined — never a fault: regorus `to_number`
 # faults on a non-numeric string, so it is guarded first.
 counted(name, key) := to_number(raw) if {
-	raw := closing(name)[key]
+	raw = closing(name)[key]
 	regex.match(data.batten.patterns["whole-number"], raw)
 }
 
@@ -105,7 +105,7 @@ unmeasured(name) if {
 # window the producer tore mid-write must not read as a quiet trunk.
 whole contains name if {
 	some name in present
-	read := counted(name, "read")
+	read = counted(name, "read")
 	kept(name) == count([line | some line in input.tree.records[name]; startswith(line, "row\t")])
 	read >= kept(name)
 	not unmeasured(name)

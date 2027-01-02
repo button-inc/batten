@@ -1,0 +1,30 @@
+requires = "^1.24"
+summary = "The module-graph and use-graph suites' fixture crates are in memory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/module_closure.rs", "crates/batten/tests/it/use_graph.rs"]
+steps = [
+  { primitive = "redirect-calls", from = ["common::scratch"], to = "common::held::scratch" },
+  { primitive = "redirect-calls", from = ["common::write"], to = "common::held::put" },
+  { primitive = "redirect-calls", from = ["checks::resolved_tree"], to = "resolved" },
+  { primitive = "rewrite-paths", from = "PathBuf", to = "common::Held" },
+]
+
+[[fixtures]]
+before = '''
+fn krate(name: &str) -> PathBuf {
+    let dir = common::scratch(name);
+    common::write(&dir, "src/lib.rs", "mod a;");
+    let said = "checks::resolved_tree(&dir)";
+    assert!(checks::resolved_tree(&dir).is_empty());
+    dir
+}
+'''
+after = '''
+fn krate(name: &str) -> common::Held {
+    let dir = common::held::scratch(name);
+    common::held::put(&dir, "src/lib.rs", "mod a;");
+    let said = "checks::resolved_tree(&dir)";
+    assert!(resolved(&dir).is_empty());
+    dir
+}
+'''

@@ -1,0 +1,99 @@
+requires = "^1.29"
+summary = "A mirror, memo or run-state case of the sweep owns an in-memory filesystem and asks it what is left, never the host's disk (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", macros = true, within = [
+    "the_mirror_leaves_out_the_engines_runtime_under_the_git_dir",
+    "an_unchanged_context_takes_no_case_digest_again",
+    "a_resumed_sweep_takes_its_seconds_from_the_sealed_records",
+    "a_tree_without_git_reads_all_but_its_roots_target",
+    "a_run_starts_from_a_clean_scratch",
+    "a_sweep_starts_without_a_killed_sweeps_run_state",
+    "emptying_the_scratch_parent_fails_on_all_but_absence",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "the_mirror_leaves_out_the_engines_runtime_under_the_git_dir",
+    "an_unchanged_context_takes_no_case_digest_again",
+    "a_resumed_sweep_takes_its_seconds_from_the_sealed_records",
+    "a_tree_without_git_reads_all_but_its_roots_target",
+    "a_run_starts_from_a_clean_scratch",
+    "a_sweep_starts_without_a_killed_sweeps_run_state",
+    "emptying_the_scratch_parent_fails_on_all_but_absence",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "the_mirror_leaves_out_the_engines_runtime_under_the_git_dir",
+    "an_unchanged_context_takes_no_case_digest_again",
+    "a_resumed_sweep_takes_its_seconds_from_the_sealed_records",
+    "a_tree_without_git_reads_all_but_its_roots_target",
+    "a_run_starts_from_a_clean_scratch",
+    "a_sweep_starts_without_a_killed_sweeps_run_state",
+    "emptying_the_scratch_parent_fails_on_all_but_absence",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "the_mirror_leaves_out_the_engines_runtime_under_the_git_dir",
+    "an_unchanged_context_takes_no_case_digest_again",
+    "a_resumed_sweep_takes_its_seconds_from_the_sealed_records",
+    "a_tree_without_git_reads_all_but_its_roots_target",
+    "a_run_starts_from_a_clean_scratch",
+    "a_sweep_starts_without_a_killed_sweeps_run_state",
+    "emptying_the_scratch_parent_fails_on_all_but_absence",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&memory", within = [
+    "the_mirror_leaves_out_the_engines_runtime_under_the_git_dir",
+    "an_unchanged_context_takes_no_case_digest_again",
+    "a_resumed_sweep_takes_its_seconds_from_the_sealed_records",
+    "a_tree_without_git_reads_all_but_its_roots_target",
+    "a_run_starts_from_a_clean_scratch",
+    "a_sweep_starts_without_a_killed_sweeps_run_state",
+    "emptying_the_scratch_parent_fails_on_all_but_absence",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "the_mirror_leaves_out_the_engines_runtime_under_the_git_dir",
+    "an_unchanged_context_takes_no_case_digest_again",
+    "a_resumed_sweep_takes_its_seconds_from_the_sealed_records",
+    "a_tree_without_git_reads_all_but_its_roots_target",
+    "a_run_starts_from_a_clean_scratch",
+    "a_sweep_starts_without_a_killed_sweeps_run_state",
+    "emptying_the_scratch_parent_fails_on_all_but_absence",
+  ], statement = "let memory = batten_fsio::memory::Memory::new();" },
+]
+
+[[fixtures]]
+before = """
+fn a_run_starts_from_a_clean_scratch() {
+    let state = crate::scratch::scratch("run-state");
+    std::fs::write(state.join("left"), "stale.exists()").unwrap();
+    clear(&batten_fsio::disk::Disk, &state);
+    assert!(!state.join("left").exists());
+}
+
+fn another_case() {
+    let state = crate::scratch::scratch("other");
+    assert!(state.exists());
+}
+"""
+after = """
+fn a_run_starts_from_a_clean_scratch() {
+    let memory = batten_fsio::memory::Memory::new();
+    let state = memory.scratch("run-state");
+    memory.write_at(state.join("left"), "stale.exists()").unwrap();
+    clear(&memory, &state);
+    assert!(!memory.exists(&state.join("left")));
+}
+
+fn another_case() {
+    let state = crate::scratch::scratch("other");
+    assert!(state.exists());
+}
+"""

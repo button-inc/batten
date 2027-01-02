@@ -1,0 +1,33 @@
+requires = "^1.16"
+summary = "a landing's lap-record append takes where the run keeps its unit stores (AU31); `append` names other modules' functions too, so only `land.rs`'s own"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "append",
+    "record",
+    "push",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn append(files: &dyn Files, root: &Path, line: &str) {
+    crate::recorder::append_lap(stores, files, root, line);
+}
+fn land(files: &dyn Files, root: &Path) {
+    let note = "append(files, root, line)"; // a decoy in a string
+    append(files, root, "landed");
+    lines.append(&mut more);
+}
+"""
+after = """
+fn append(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path, line: &str) {
+    crate::recorder::append_lap(stores, files, root, line);
+}
+fn land(files: &dyn Files, root: &Path) {
+    let note = "append(files, root, line)"; // a decoy in a string
+    append(stores, files, root, "landed");
+    lines.append(&mut more);
+}
+"""

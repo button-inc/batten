@@ -1,0 +1,25 @@
+requires = "^1.22"
+summary = "The lap corpus cases hand `Lap::from_vars` a default environment (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/tests/it/lap_corpus.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "corpus::Lap::from_vars",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn case(root: &Path) {
+    let note = "corpus::Lap::from_vars(&root, &|_| None)";
+    let none = corpus::Lap::from_vars(&root, &|_| None);
+    let other = corpus::Other::from_vars(&root, &|_| None);
+}
+"""
+after = """
+fn case(root: &Path) {
+    let note = "corpus::Lap::from_vars(&root, &|_| None)";
+    let none = corpus::Lap::from_vars(&batten_ambient::host::HostEnv::default(), &root, &|_| None);
+    let other = corpus::Other::from_vars(&root, &|_| None);
+}
+"""

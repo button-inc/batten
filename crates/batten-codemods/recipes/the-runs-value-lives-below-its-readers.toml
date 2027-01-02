@@ -1,0 +1,68 @@
+requires = "^1.24"
+summary = "The run's value and a call's roots live below every module that reads them, so carrying one is no link up into the config loader or the dispatch (CLOUD-2904 AU30)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/", "fuzz/"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "respell-expression", from = "cache.state.on.load(std::sync::atomic::Ordering::Relaxed)", to = "cache.is_on()" },
+  { primitive = "respell-expression", from = "cache.state.last_parse", to = "cache.memo::<Loaded>().parse" },
+  { primitive = "respell-expression", from = "cache.state.last_digest", to = "cache.memo::<Loaded>().digest" },
+  { primitive = "respell-expression", from = "cache.state.last_text", to = "cache.memo::<Loaded>().text" },
+  { primitive = "respell-expression", from = "cache.state.last_canonical", to = "cache.memo::<Loaded>().canonical" },
+  { primitive = "rewrite-token-paths", from = "batten::loader::config::ParseCache", to = "batten::run_cache::ParseCache" },
+  { primitive = "rewrite-token-paths", from = "crate::config::ParseCache", to = "crate::run_cache::ParseCache" },
+  { primitive = "rewrite-token-paths", from = "config::ParseCache", to = "crate::run_cache::ParseCache" },
+  { primitive = "rewrite-token-paths", from = "config::Placed", to = "crate::run_cache::Placed" },
+  { primitive = "rewrite-token-paths", from = "crate::config::authority_root", to = "batten_core::roots::authority_root" },
+  { primitive = "rewrite-token-paths", from = "config::authority_root", to = "batten_core::roots::authority_root" },
+  { primitive = "rewrite-token-paths", from = "crate::config::anchor_at", to = "batten_core::roots::anchor_at" },
+  { primitive = "rewrite-token-paths", from = "config::anchor_at", to = "batten_core::roots::anchor_at" },
+  { primitive = "redirect-calls", from = [
+    "crate::hook_session_home",
+    "hook_session_home",
+  ], to = "batten_core::roots::session_home" },
+  { primitive = "redirect-calls", from = [
+    "hook_authority_root",
+  ], to = "batten_core::roots::judging" },
+  { primitive = "redirect-calls", from = [
+    "crate::frontmatter_from",
+    "frontmatter_from",
+  ], to = "crate::frontmatter::of" },
+  { primitive = "redirect-calls", from = [
+    "crate::frontmatter_through",
+    "frontmatter_through",
+  ], to = "crate::frontmatter::at" },
+  { primitive = "redirect-calls", from = [
+    "crate::step_output_hook",
+  ], to = "step_output_hook" },
+]
+
+[[fixtures]]
+before = """
+fn read(cache: &config::ParseCache, held: &crate::config::ParseCache) {
+    let note = "crate::config::ParseCache"; // config::ParseCache
+    let row = config::ParseCacheRow;
+    if cache.state.on.load(std::sync::atomic::Ordering::Relaxed) {
+        assert!(cache.is_on(), "{:?}", config::ParseCache::off());
+    }
+    let last = cache.state.last_parse.lock();
+    let root = hook_authority_root(cache);
+    let home = other::hook_session_home(cache);
+}
+"""
+after = """
+fn read(cache: &crate::run_cache::ParseCache, held: &crate::run_cache::ParseCache) {
+    let note = "crate::config::ParseCache"; // config::ParseCache
+    let row = config::ParseCacheRow;
+    if cache.is_on() {
+        assert!(cache.is_on(), "{:?}", crate::run_cache::ParseCache::off());
+    }
+    let last = cache.memo::<Loaded>().parse.lock();
+    let root = batten_core::roots::judging(cache);
+    let home = other::hook_session_home(cache);
+}
+"""

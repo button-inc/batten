@@ -1,0 +1,78 @@
+requires = "^1.22"
+summary = "A policy load reads modules at a reference under the run's environment: `load` and `load_from` take it in the run they are handed (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load",
+    "load_from",
+    "read_sources",
+    "bundle_members",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "load_from",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "load",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "read_sources",
+    "bundle_members",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "load_from",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::show",
+    "crate::git::list_tree",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "read_sources",
+    "bundle_members",
+  ] },
+  { primitive = "join-tuple-argument", functions = [
+    "load",
+    "load_from",
+  ], first = "env" },
+]
+
+[[fixtures]]
+before = """
+pub fn load((census, stores, files): (&Arc<Census>, &dyn Stores, &dyn Files), root: &Path) -> Result<Vec<Bundle>> {
+    load_from((census, stores, files), root)
+}
+pub fn load_from((census, stores, files): (&Arc<Census>, &dyn Stores, &dyn Files), root: &Path) -> Result<Vec<Bundle>> {
+    let note = "load_from((census, stores, files), root)";
+    let sources = read_sources(files, root)?;
+    Ok(Vec::new())
+}
+fn read_sources(files: &dyn Files, root: &Path) -> Result<Vec<String>> {
+    let shown = crate::git::show(&batten_ambient::host::current().unwrap_or_default(), root, "HEAD", "a");
+    Ok(Vec::new())
+}
+fn caller(cache: &ParseCache, root: &Path) {
+    let _ = load((cache.census(), cache.stores(), cache.files()), root);
+    let _ = self.descriptions.load(Ordering::Relaxed);
+}
+"""
+after = """
+pub fn load((env, census, stores, files): (&batten_ambient::host::HostEnv, &Arc<Census>, &dyn Stores, &dyn Files), root: &Path) -> Result<Vec<Bundle>> {
+    load_from((env, census, stores, files), root)
+}
+pub fn load_from((env, census, stores, files): (&batten_ambient::host::HostEnv, &Arc<Census>, &dyn Stores, &dyn Files), root: &Path) -> Result<Vec<Bundle>> {
+    let note = "load_from((census, stores, files), root)";
+    let sources = read_sources(env, files, root)?;
+    Ok(Vec::new())
+}
+fn read_sources(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path) -> Result<Vec<String>> {
+    let shown = crate::git::show(env, root, "HEAD", "a");
+    Ok(Vec::new())
+}
+fn caller(cache: &ParseCache, root: &Path) {
+    let _ = load((&cache.env(), cache.census(), cache.stores(), cache.files()), root);
+    let _ = self.descriptions.load(Ordering::Relaxed);
+}
+"""

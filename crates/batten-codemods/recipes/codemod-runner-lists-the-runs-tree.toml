@@ -1,0 +1,56 @@
+requires = "^1.22"
+summary = "A recipe's file list is the tree the run's environment sees: `codemod_recipe::run` and `run_available` take `env`, its cases hand a default one; `codemod-runner-callers-hand-the-runs-environment` hands the verbs' and doctor's (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src/codemod_recipe.rs",
+  "crates/batten/tests/it/codemod.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run",
+    "run_available",
+    "batten::codemod_recipe::run",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::tree_files",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "run",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "run",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "run_available",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn run(files_seam: &dyn Files, recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
+    let note = "run(files_seam, recipe, root, write)";
+    let files = crate::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root);
+    todo!()
+}
+pub fn run_available(files: &dyn Files, recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
+    run(files, &recipe, root, write)
+}
+fn elsewhere(root: &Path) {
+    let _ = crate::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+"""
+after = """
+pub fn run(env: &batten_ambient::host::HostEnv, files_seam: &dyn Files, recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
+    let note = "run(files_seam, recipe, root, write)";
+    let files = crate::git::tree_files(env, root);
+    todo!()
+}
+pub fn run_available(env: &batten_ambient::host::HostEnv, files: &dyn Files, recipe: &Recipe, root: &Path, write: bool) -> Result<Ran, NotRun> {
+    run(env, files, &recipe, root, write)
+}
+fn elsewhere(root: &Path) {
+    let _ = crate::git::tree_files(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+"""

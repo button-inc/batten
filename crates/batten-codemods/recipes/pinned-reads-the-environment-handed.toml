@@ -1,0 +1,67 @@
+requires = "^1.21"
+summary = "The toolchain pin's readers take the environment handed in (CLOUD-2904 AU30): whether a process stands outside the pin reads its `RUSTUP_TOOLCHAIN`, and the install store its `MISE_DATA_DIR`, `XDG_DATA_HOME` and `HOME`, from the run, never the process; every reader above them in `pinned.rs` takes it"
+edition = "2024"
+roots = ["crates/batten/src/pinned.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "install_store",
+    "configs",
+    "installs_dir",
+    "installed_program",
+    "outside",
+    "resolve",
+    "refresh",
+    "provided",
+    "memoised",
+    "re_resolved",
+    "repaired",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "outside",
+    "install_store",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn outside(root: &Path) -> bool {
+    let note = "batten_ambient::host::var(\\"RUSTUP_TOOLCHAIN\\")";
+    outside_of(toolchain_pin(root).as_deref(), batten_ambient::host::var("RUSTUP_TOOLCHAIN").as_deref())
+}
+pub fn configs(root: &Path) -> Vec<PathBuf> {
+    installed_versions(&install_store())
+}
+pub fn install_store() -> PathBuf {
+    let var = |name: &str| batten_ambient::host::var(name);
+    var("HOME").map(PathBuf::from).unwrap_or_default()
+}
+fn other() -> bool {
+    graph.outside(root) && batten_ambient::host::var("X").is_some()
+}
+#[test]
+fn a_case() {
+    assert!(!configs(&root).is_empty());
+}
+"""
+after = """
+pub fn outside(env: &batten_ambient::host::HostEnv, root: &Path) -> bool {
+    let note = "batten_ambient::host::var(\\"RUSTUP_TOOLCHAIN\\")";
+    outside_of(toolchain_pin(root).as_deref(), env.var("RUSTUP_TOOLCHAIN").as_deref())
+}
+pub fn configs(env: &batten_ambient::host::HostEnv, root: &Path) -> Vec<PathBuf> {
+    installed_versions(&install_store(env))
+}
+pub fn install_store(env: &batten_ambient::host::HostEnv) -> PathBuf {
+    let var = |name: &str| env.var(name);
+    var("HOME").map(PathBuf::from).unwrap_or_default()
+}
+fn other() -> bool {
+    graph.outside(root) && batten_ambient::host::var("X").is_some()
+}
+#[test]
+fn a_case() {
+    assert!(!configs(&batten_ambient::host::HostEnv::default().sealed(), &root).is_empty());
+}
+"""

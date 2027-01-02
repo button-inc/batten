@@ -1,0 +1,48 @@
+requires = "^1.18"
+summary = "The board check's preset decision compiles its bundle through where the run keeps its unit stores (AU31): `decide` takes them first, and each reading hands its declared parse cache's"
+edition = "2024"
+roots = ["crates/batten/src/board_check.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "decide",
+    "super::decide",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "declared.cache.stores()", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn decide(root: &Path, family: &str) -> Result<Decided, String> {
+    let note = "decide(root, family)"; // a decoy in a string
+    Ok(Decided)
+}
+fn graph(declared: &Declared<'_>) -> Option<Decided> {
+    // decide(declared.root, GRAPH) in a comment
+    let _ = landed::decide(&rows);
+    decide(declared.root, GRAPH).ok()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn warms() {
+        let _ = super::decide(&root, super::GRAPH);
+    }
+}
+"""
+after = """
+fn decide(stores: &dyn batten_facts::unit_store::Stores, root: &Path, family: &str) -> Result<Decided, String> {
+    let note = "decide(root, family)"; // a decoy in a string
+    Ok(Decided)
+}
+fn graph(declared: &Declared<'_>) -> Option<Decided> {
+    // decide(declared.root, GRAPH) in a comment
+    let _ = landed::decide(&rows);
+    decide(declared.cache.stores(), declared.root, GRAPH).ok()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn warms() {
+        let _ = super::decide(&batten_facts::unit_store::OnDisk, &root, super::GRAPH);
+    }
+}
+"""

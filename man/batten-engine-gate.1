@@ -4,13 +4,16 @@
 .SH NAME
 batten\-engine\-gate \- Refuse a source pin, or a release pin that cannot load this config or lacks a verb the released lanes call
 .SH SYNOPSIS
-\fBbatten engine gate\fR [\fB\-\-lane\fR] [\fB\-h\fR|\fB\-\-help\fR] 
+\fBbatten engine gate\fR [\fB\-\-lane\fR] [\fB\-\-landing\fR] [\fB\-h\fR|\fB\-\-help\fR] 
 .SH DESCRIPTION
 Refuse a source pin, or a release pin that cannot load this config or lacks a verb the released lanes call
 .SH OPTIONS
 .TP
 \fB\-\-lane\fR \fI<lane>\fR
 A workflow that runs the released binary; every verb its command lines invoke must exist in the pinned release (repeatable)
+.TP
+\fB\-\-landing\fR
+Judge the pin as the lap that lands judges it: a dev pin is refused as a source pin is
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

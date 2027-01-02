@@ -1,0 +1,62 @@
+requires = "^1.22"
+summary = "A sweep digests the engine source under the run's environment (CLOUD-2904 AU30): `mutate::engine_source` takes `env`, handed `&cache.env()` by the row key and a default environment by its cases, and hands it to `engine::digest`"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "engine_source",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::engine::digest",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "engine_source",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn row_key(cache: &ParseCache, root: &Path) {
+    material.update(engine_source(cache.sweep_memo(), root).as_bytes());
+    let note = "engine_source(cache.sweep_memo(), root)";
+}
+fn engine_source(memo: &SweepMemo, root: &Path) -> String {
+    match crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root) {
+        Ok(digest) => digest,
+        Err(_) => String::new(),
+    }
+}
+fn elsewhere(root: &Path) {
+    crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let one = engine_source(&super::SweepMemo::new(), &dir);
+    }
+}
+"""
+after = """
+fn row_key(cache: &ParseCache, root: &Path) {
+    material.update(engine_source(&cache.env(), cache.sweep_memo(), root).as_bytes());
+    let note = "engine_source(cache.sweep_memo(), root)";
+}
+fn engine_source(env: &batten_ambient::host::HostEnv, memo: &SweepMemo, root: &Path) -> String {
+    match crate::engine::digest(env, root) {
+        Ok(digest) => digest,
+        Err(_) => String::new(),
+    }
+}
+fn elsewhere(root: &Path) {
+    crate::engine::digest(&batten_ambient::host::current().unwrap_or_default(), root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let one = engine_source(&batten_ambient::host::HostEnv::default(), &super::SweepMemo::new(), &dir);
+    }
+}
+"""

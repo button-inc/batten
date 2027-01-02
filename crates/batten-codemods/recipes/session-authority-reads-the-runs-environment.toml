@@ -1,0 +1,38 @@
+requires = "^1.21"
+summary = "A session's recorded home lives under the run's state root, never the process's (CLOUD-2904 AU30): two runs sharing a session id in one process were answered with the first's repository"
+edition = "2024"
+roots = ["crates/batten-core/src/state.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_session_authority",
+    "recorded_session_authority",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn recorded_session_authority(files: &dyn Files, session: &str, file: &str) -> Option<PathBuf> {
+    let note = "recorded_session_authority(files, session, file)";
+    recorded_session_authority_in(files, &state_root().ok()?, session, file)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_record_reads_back() {
+        assert_eq!(recorded_session_authority(&files, "s", "batten.toml"), None);
+    }
+}
+"""
+after = """
+pub fn recorded_session_authority(env: &batten_ambient::host::HostEnv, files: &dyn Files, session: &str, file: &str) -> Option<PathBuf> {
+    let note = "recorded_session_authority(files, session, file)";
+    recorded_session_authority_in(files, &state_root().ok()?, session, file)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_record_reads_back() {
+        assert_eq!(recorded_session_authority(&batten_ambient::host::HostEnv::default().sealed(), &files, "s", "batten.toml"), None);
+    }
+}
+"""

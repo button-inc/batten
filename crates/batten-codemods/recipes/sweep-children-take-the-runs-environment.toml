@@ -1,0 +1,106 @@
+requires = "^1.21"
+summary = "The sweep's children take the run's environment (CLOUD-2904 AU30): its one spawn site, the scrub list and every reader up to a holder of the run's parse cache are handed it; the recorder child's entry hands its own process's; the real suite's operations read the process slot until AU24 hands `Cargo` its run"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/trace.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "spawn",
+    "super::spawn",
+    "crate::mutate::spawn",
+    "spawn_as",
+    "super::spawn_as",
+    "spawn_scrubbed",
+    "super::spawn_scrubbed",
+    "spawn_suite",
+    "super::spawn_suite",
+    "spawn_suite_beside",
+    "super::spawn_suite_beside",
+    "spawn_command",
+    "super::spawn_command",
+    "inherited",
+    "super::inherited",
+    "run_command",
+    "run_registered",
+    "spawn_arm",
+    "cargo_document",
+    "suite_binaries",
+    "listed_cases",
+    "record_reuse",
+    "record_into",
+    "cargo_mutant_in_place",
+    "super::cargo_mutant_in_place",
+    "run_from_own_line",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "host_env", test_arg = "&batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open)" },
+  { primitive = "respell-leading-argument", functions = [
+    "spawn",
+    "spawn_arm",
+    "spawn_suite",
+    "super::spawn_suite",
+    "record_reuse",
+    "run_from_own_line",
+  ], from = [
+    "host_env",
+  ], to = "&cache.env()", within = [
+    "run_row_suite",
+    "judge_run",
+    "announce_reuse",
+    "handback_run",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "record_into",
+  ], from = [
+    "host_env",
+  ], to = "&batten_ambient::host::HostEnv::open()", within = [
+    "record",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "super::spawn",
+    "super::spawn_suite_beside",
+    "suite_binaries",
+    "listed_cases",
+  ], from = [
+    "host_env",
+  ], to = "&batten_ambient::host::current().unwrap_or_else(batten_ambient::host::HostEnv::open)", within = [
+    "list",
+    "compile",
+    "binaries",
+    "cases",
+    "runner_answers",
+    "build_tests",
+    "prebuilt",
+    "run",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "spawn_scrubbed",
+    "super::spawn_scrubbed",
+  ], pair = [
+    "host_env",
+    "dir",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn spawn_arm(arm: &Arm, env: &[(String, String)], bound: Duration) -> Result<Ran> {
+    let note = "spawn(dir, program)";
+    spawn(&arm.cwd, Program::Suite(program), args, env, bound)
+}
+fn run_row_suite(run_suite: &RunSuite, cache: &ParseCache, row: &Row) -> Selection {
+    let ran = spawn_arm(arm, &env, bound);
+    other::spawn(x);
+}
+"""
+after = """
+fn spawn_arm(host_env: &batten_ambient::host::HostEnv, arm: &Arm, env: &[(String, String)], bound: Duration) -> Result<Ran> {
+    let note = "spawn(dir, program)";
+    spawn(host_env, &arm.cwd, Program::Suite(program), args, env, bound)
+}
+fn run_row_suite(run_suite: &RunSuite, cache: &ParseCache, row: &Row) -> Selection {
+    let ran = spawn_arm(&cache.env(), arm, &env, bound);
+    other::spawn(x);
+}
+"""

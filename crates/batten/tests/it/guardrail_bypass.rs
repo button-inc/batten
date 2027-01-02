@@ -47,7 +47,7 @@ fn transcript(name: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/transcripts")
         .join(format!("{name}.jsonl.in"));
-    std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
+    batten::fsio::stream::source_text(&path).unwrap_or_else(|_| panic!("read {}", path.display()))
 }
 
 /// Run any `batten` subcommand against the fixture's own state home.
@@ -56,8 +56,8 @@ fn batten_in(dir: &Path, home: &Path, args: &[&str]) -> Output {
         .state_home(home)
         .args(args)
         .current_dir(dir)
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
-        .output()
+        .env("GIT_CEILING_DIRECTORIES", common::target_tmp())
+        .streamed_output()
         .expect("run batten")
 }
 
@@ -197,8 +197,8 @@ fn the_finding_is_stored_as_an_advisory_at_the_warning_tier() {
     let (repo, home) = bypass_repo("cloud98-shape", &transcript("bypass-mediated"));
     record(&repo, &home);
     let listed = batten_in(&repo, &home, &["state", "list", "-J"]);
-    let document: serde_json::Value =
-        serde_json::from_str(&stdout(&listed)).expect("the listing is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&listed)).expect("the listing is JSON");
     let stored = document
         .as_array()
         .and_then(|records| {

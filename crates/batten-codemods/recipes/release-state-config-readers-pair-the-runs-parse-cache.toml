@@ -1,0 +1,12 @@
+requires = "^1.9"
+summary = "`release_state::run_cut` took the run's parse cache past clippy's limit of seven arguments (AU26, AU31): it pairs the cache with the forge fixture"
+edition = "2024"
+roots = ["crates/batten/src/release_state.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "run_cut",
+  ], pair = [
+    "cache",
+    "fixture",
+  ] },
+]

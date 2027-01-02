@@ -1,0 +1,31 @@
+requires = "^1.21"
+summary = "A lap setting unscoped by a lap is read from the run's environment, never the process's (CLOUD-2904 AU30): the repository slug's `GH_REPO`, the census notes, the fast-forward workflow, the verify gate and its receipt, the ready step's body gates and source, the entry gates"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/race.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "lap_env::var",
+    "crate::lap_env::var",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn land_verify_command(cache: &config::ParseCache, root: &Path) -> Vec<String> {
+    let note = "lap_env::var(lap_env::VERIFY)";
+    let declared = lap_env::var(lap_env::VERIFY).unwrap_or_default();
+    let other = settings.var(lap_env::VERIFY);
+    split(&declared)
+}
+"""
+after = """
+fn land_verify_command(cache: &config::ParseCache, root: &Path) -> Vec<String> {
+    let note = "lap_env::var(lap_env::VERIFY)";
+    let declared = lap_env::var(&cache.env(), lap_env::VERIFY).unwrap_or_default();
+    let other = settings.var(lap_env::VERIFY);
+    split(&declared)
+}
+"""

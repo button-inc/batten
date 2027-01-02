@@ -1,0 +1,29 @@
+requires = "^1.23"
+summary = "A module's per-run memo is asked for by its type, so the run's cache names no module that keeps one (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "findings_memo", to = "memo::<std::sync::Mutex<crate::findings::Memo>>" },
+  { primitive = "rewrite-token-paths", from = "pins_memo", to = "memo::<std::sync::Mutex<crate::pinned::Memo>>" },
+  { primitive = "rewrite-token-paths", from = "lap_memo", to = "memo::<crate::land::LapMemo>" },
+  { primitive = "rewrite-token-paths", from = "step_memo", to = "memo::<crate::step::StepMemo>" },
+  { primitive = "rewrite-token-paths", from = "sweep_memo", to = "memo::<crate::mutate::SweepMemo>" },
+  { primitive = "rewrite-token-paths", from = "rule_census", to = "memo::<crate::rules::RuleCensus>" },
+  { primitive = "rewrite-token-paths", from = "run_census", to = "memo::<std::sync::Arc<crate::policy::Census>>" },
+]
+
+[[fixtures]]
+before = """
+fn advance(cache: &ParseCache) {
+    let note = "cache.lap_memo()"; // cache.lap_memo()
+    assert!(cache.lap_memo().is_empty());
+    cache.lap_memo().forget_advance();
+}
+"""
+after = """
+fn advance(cache: &ParseCache) {
+    let note = "cache.lap_memo()"; // cache.lap_memo()
+    assert!(cache.memo::<crate::land::LapMemo>().is_empty());
+    cache.memo::<crate::land::LapMemo>().forget_advance();
+}
+"""

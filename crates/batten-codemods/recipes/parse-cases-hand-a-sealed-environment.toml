@@ -1,0 +1,31 @@
+requires = "^1.19"
+summary = "The integration cases that parse argv hand `cli::try_parse` a sealed environment, so no host variable fills a flag (CLOUD-2904 AU30); the in-process entry hands the run's"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/common/mod.rs",
+  "crates/batten/tests/it/claim_cases.rs",
+  "crates/batten/tests/it/wiring_cases.rs",
+  "crates/batten/tests/it/reclaim_census.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "cli::try_parse",
+    "batten::cli::try_parse",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::HostEnv::default().sealed()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn parsed(argv: &[OsString]) -> Cli {
+    let note = "cli::try_parse(&cli::Followed::decided(), argv)";
+    let other = shape::cli::try_parse(argv);
+    cli::try_parse(&cli::Followed::decided(), argv).unwrap()
+}
+"""
+after = """
+fn parsed(argv: &[OsString]) -> Cli {
+    let note = "cli::try_parse(&cli::Followed::decided(), argv)";
+    let other = shape::cli::try_parse(argv);
+    cli::try_parse(&batten_ambient::host::HostEnv::default().sealed(), &cli::Followed::decided(), argv).unwrap()
+}
+"""

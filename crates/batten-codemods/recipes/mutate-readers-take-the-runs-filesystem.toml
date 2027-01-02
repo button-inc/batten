@@ -1,0 +1,93 @@
+requires = "^1.28"
+summary = "The disk readers of mutate.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/tests/it/mutate.rs",
+]
+bases = [
+  { under = "crates/batten/src/mutate.rs", base = "" },
+  { under = "", base = "mutate::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::mutate::rows_of",
+    "{base}apply",
+    "{base}control_key",
+    "{base}declares_own_case",
+    "{base}declaring_files",
+    "{base}embedded_paths",
+    "{base}engine_source",
+    "{base}harness_config",
+    "{base}lines_of",
+    "{base}rows_of",
+    "{base}suite_binary",
+    "{base}test_crates",
+    "{base}total_cases",
+    "{base}with_embedded",
+    "{base}without_absent_nextest",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::mutate::rows_of",
+    "mutate::sweep_shard",
+    "{base}apply",
+    "{base}build_if_owed",
+    "{base}control_key",
+    "{base}declares_own_case",
+    "{base}declaring_files",
+    "{base}embedded_paths",
+    "{base}engine_source",
+    "{base}harness_config",
+    "{base}lines_of",
+    "{base}rows_of",
+    "{base}suite_binary",
+    "{base}sweep_shard",
+    "{base}test_crates",
+    "{base}total_cases",
+    "{base}with_embedded",
+    "{base}without_absent_nextest",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "census",
+    "declaring_lines",
+    "judge_by_module",
+    "judge_row",
+    "judged_by_module",
+    "row_key",
+    "run_row_suite",
+    "selection_of",
+    "sources_for",
+    "subjects",
+    "sweep_owned",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "{base}apply",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}apply",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn apply(root: &Path) {
+    let s = "apply(root)";
+    apply(root);
+    other::apply(root);
+}
+""", after = """
+fn apply(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "apply(root)";
+    apply(files, root);
+    other::apply(root);
+}
+""" },
+]

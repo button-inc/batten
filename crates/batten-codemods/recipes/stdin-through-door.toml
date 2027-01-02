@@ -1,0 +1,13 @@
+requires = "^1.2"
+summary = "a helper child's read of the process's stdin goes through `batten_ambient::stdio::stdin`, the door, and the waiver it needed goes with it: `ambient_authority` holds every waiver of the ban to the one owner crate (#1276, CLOUD-3135)"
+edition = "2024"
+roots = ["crates/batten/", "crates/batten-facts/"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::io::stdin",
+  ], to = "batten_ambient::stdio::stdin" },
+  { primitive = "drop-expects-without", lint = "clippy::disallowed_methods", needle = "std::io::stdin" },
+]
+fixtures = [
+  { before = "#[expect(clippy::disallowed_methods, reason = \"a child\")]\nfn child() { let _ = std::io::read_to_string(std::io::stdin()); }\n", after = "fn child() { let _ = std::io::read_to_string(batten_ambient::stdio::stdin()); }\n" },
+]

@@ -1,0 +1,37 @@
+requires = "^1.21"
+summary = "A free-space reading takes its declared override from the run's environment, never the process's (CLOUD-2904 AU30): `prune::sampler` takes the environment, every caller holding the run's cache hands `&cache.env()`; the three callers without one are edited by hand"
+edition = "2024"
+roots = ["crates/batten/src/prune.rs", "crates/batten/src/lib.rs", "crates/batten/src/mutate.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "sampler",
+    "prune::sampler",
+    "crate::prune::sampler",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn guard(cache: &ParseCache, out: &Path) -> Option<u64> {
+    let note = "prune::sampler(out, None)";
+    let Ok(mut free) = prune::sampler(out.to_path_buf(), None) else {
+        return None;
+    };
+    free().ok()
+}
+pub fn sampler(path: PathBuf, declared: Option<&str>) -> Result<Reader> {
+    Ok(Reader)
+}
+"""
+after = """
+fn guard(cache: &ParseCache, out: &Path) -> Option<u64> {
+    let note = "prune::sampler(out, None)";
+    let Ok(mut free) = prune::sampler(&cache.env(), out.to_path_buf(), None) else {
+        return None;
+    };
+    free().ok()
+}
+pub fn sampler(host_env: &batten_ambient::host::HostEnv, path: PathBuf, declared: Option<&str>) -> Result<Reader> {
+    Ok(Reader)
+}
+"""

@@ -35,7 +35,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, batten, git_command, git_in, run, scratch, stderr, stdout, write};
+use common::{Fixture, batten, git_in, run, scratch, stderr, stdout, write};
 
 /// A tree-scoped `policy` row declaring `declares`, with a warn-severity probe.
 ///
@@ -117,21 +117,8 @@ fn decided(dir: &Path, output: &std::process::Output) -> bool {
 
 /// `git` with extra environment — pinned dates, a controlled global config.
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-    let mut command = git_command(dir, args);
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let output = command.output().expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed in {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git stdout is UTF-8")
-        .trim_end()
-        .to_owned()
+    common::git::run_with(dir, args, env)
+        .unwrap_or_else(|why| panic!("git {args:?} failed in {}: {why}", dir.display()))
 }
 
 /// 2020-01-02T03:04:05Z, as git reads an instant.
@@ -367,7 +354,7 @@ fn a_signature_header_reads_signed_and_the_same_word_in_a_body_does_not() {
          \tnot prose.signed",
     );
     let tree = git_in(&dir, &["rev-parse", "HEAD^{tree}"]);
-    let base = git_in(&dir, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&dir);
     let identity = "t <t@example.com> 1577934245 +0000";
     let signed = raw_commit(
         &dir,
@@ -432,7 +419,7 @@ fn fired_with(dir: &Path, env: &[(String, String)]) -> bool {
     for (name, value) in env {
         command.env(name, value);
     }
-    decided(dir, &command.output().expect("run batten check"))
+    decided(dir, &command.streamed_output().expect("run batten check"))
 }
 
 /// The oracle's `git config` reading under the same environment.
@@ -441,15 +428,7 @@ fn git_config(dir: &Path, env: &[(String, String)], args: &[&str]) -> String {
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    let mut command = git_command(dir, args);
-    for (name, value) in pairs {
-        command.env(name, value);
-    }
-    let output = command.output().expect("run git config");
-    String::from_utf8(output.stdout)
-        .expect("git stdout is UTF-8")
-        .trim_end()
-        .to_owned()
+    common::git::run_with(dir, args, &pairs).unwrap_or_default()
 }
 
 #[test]
@@ -609,8 +588,7 @@ fn divergence_and_untracked_paths_are_reported_beneath_the_pathspec_only() {
     );
     write(&dir, ".gitignore", "*.log\n");
     write(&dir, "docs/a.md", "# a\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "ignore logs"]);
+    crate::common::commit_all(&dir, "ignore logs");
     write(&dir, "src/lib.rs", "fn main() { /* edited */ }\n");
     write(&dir, "src/new.rs", "fn new() {}\n");
     write(&dir, "src/noise.log", "ignored\n");
@@ -737,7 +715,11 @@ fn an_undeclared_config_or_index_family_is_null() {
 fn a_trunk_whose_history_breaks_partway_is_could_not_look() {
     let dir = scratch("git-walk-broken");
     common::init_repo(&dir);
-    std::fs::copy(common::at_root("batten.toml"), dir.join("batten.toml")).expect("config");
+    std::fs::copy(
+        common::committed_config_file("git_state_facts"),
+        dir.join("batten.toml"),
+    )
+    .expect("config");
     write(&dir, "merged.tsv", "");
     write(&dir, "refs.txt", "");
     git_in(
@@ -754,12 +736,12 @@ fn a_trunk_whose_history_breaks_partway_is_could_not_look() {
             "feat: work\n\nCloses CLOUD-179",
         ],
     );
-    let closing = git_in(&dir, &["rev-parse", "HEAD"]);
+    let closing = crate::common::head(&dir);
     git_in(
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "chore: later"],
     );
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(
         &dir,
         &[
@@ -862,11 +844,11 @@ fn a_repo_local_config_write_from_a_linked_worktree_lands_where_git_reads_it() {
     let target = linked.to_str().expect("utf8 path");
     git_in(&dir, &["worktree", "add", "--quiet", "--detach", target]);
 
-    let repaired = batten()
+    let repaired = crate::common::in_process()
         .args(["attribution", "signing"])
         .current_dir(&linked)
         .envs(scopes)
-        .output()
+        .streamed_output()
         .expect("run batten");
     assert_eq!(
         repaired.status.code(),

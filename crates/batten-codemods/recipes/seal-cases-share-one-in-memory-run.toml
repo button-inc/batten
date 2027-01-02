@@ -1,0 +1,38 @@
+requires = "^1.22"
+summary = "Each sweep case's run over its own in-memory filesystem and stores is built by one helper (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "replace-let-initializer", name = "cache", from = "crate::run_cache::ParseCache::off().with_host_env(batten_ambient::host::HostEnv::default().sealed()).with_files(memory.clone()).with_stores(std::sync::Arc::new(batten_facts::unit_store::InMemory::over(memory.clone()),))", to = "run_over(&memory)" },
+]
+
+[[fixtures]]
+before = """
+fn a_case() {
+    let cache = crate::run_cache::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default().sealed())
+            .with_files(memory.clone())
+            .with_stores(std::sync::Arc::new(
+                batten_facts::unit_store::InMemory::over(memory.clone()),
+            ));
+    let other = crate::run_cache::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default().sealed())
+            .with_files(memory.clone())
+            .with_stores(std::sync::Arc::new(
+                batten_facts::unit_store::InMemory::over(memory.clone()),
+            ));
+    let note = "ParseCache::off().with_files(memory.clone())";
+}
+"""
+after = """
+fn a_case() {
+    let cache = run_over(&memory);
+    let other = crate::run_cache::ParseCache::off()
+            .with_host_env(batten_ambient::host::HostEnv::default().sealed())
+            .with_files(memory.clone())
+            .with_stores(std::sync::Arc::new(
+                batten_facts::unit_store::InMemory::over(memory.clone()),
+            ));
+    let note = "ParseCache::off().with_files(memory.clone())";
+}
+"""

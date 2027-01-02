@@ -174,7 +174,7 @@ test_a_failed_fan_in_beside_a_skipped_leaf_is_still_refused if {
 	v.verdict == "forge check red"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/forge_facts.rs
+#MUTANT-SUITE policy:policy/forge-verdict-required.rego
 # THE CLOUD-845 OWNER NOTE IS WITHDRAWN, because its premise stopped being true
 # (CLOUD-1831). It read "the tier this module names drives `input.tree.forge` and
 # never installs the module, so no case in it can turn red under a mutation of
@@ -182,12 +182,12 @@ test_a_failed_fan_in_beside_a_skipped_leaf_is_still_refused if {
 # now installs THIS module from the tree in `real_fixture`, so a mutation of the
 # predicate is observable and the exemption would be a stale claim about the
 # world rather than a declared gap.
-#MUTANT refusal-unread|s@^\tcount(refused) > 0$@\tfalse@|a_failed_fan_in_beside_a_skipped_leaf_is_still_refused
+#MUTANT refusal-unread|s@^\tcount(refused) > 0$@\tfalse@|test_a_failed_fan_in_beside_a_skipped_leaf_is_still_refused
 # CLOUD-1831's two, and they are a PAIR that cannot shadow each other — which is
 # the whole reason the row names two. The first reinstates the wedge: drop the
 # declined conjunct and a skipped fan-in is refused again. The second reinstates
 # CLOUD-900's false pass from the other side: widen `non_answers` to admit every
 # non-success conclusion and a genuine `failure` stops being refused. A fix that
 # survived both would be one that admitted everything.
-#MUTANT skipped-fan-in-refused|s@^\tnot declined(checks)$@\ttrue@|a_skipped_fan_in_is_not_refused
-#MUTANT missing-fan-in-admitted|s@^\tchecks\[required\] in non_answers$@\tchecks[required] != "success"@|a_failed_fan_in_beside_a_skipped_leaf_is_still_refused
+#MUTANT skipped-fan-in-refused|s@^\tnot declined(checks)$@\ttrue@|test_a_skipped_fan_in_is_not_refused
+#MUTANT missing-fan-in-admitted|s@^\tchecks\[required\] in non_answers$@\tchecks[required] != "success"@|test_a_failed_fan_in_beside_a_skipped_leaf_is_still_refused

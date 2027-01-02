@@ -1,0 +1,37 @@
+requires = "^1.28"
+summary = "The disk readers of ci_step.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/ci_step.rs",
+]
+bases = [
+  { under = "crates/batten/src/ci_step.rs", base = "" },
+  { under = "", base = "ci_step::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}append_to",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "{base}append_to",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "run",
+  ] },
+]
+fixtures = [
+  { before = """
+fn append_to(root: &Path) {
+    let s = "append_to(root)";
+    append_to(root);
+    other::append_to(root);
+}
+""", after = """
+fn append_to(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "append_to(root)";
+    append_to(files, root);
+    other::append_to(root);
+}
+""" },
+]

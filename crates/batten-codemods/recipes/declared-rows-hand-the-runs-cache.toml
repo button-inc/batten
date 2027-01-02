@@ -1,0 +1,51 @@
+requires = "^1.19"
+summary = "`lib.rs` hands the run's parse cache to the mutation sweep's declared-row entries (CLOUD-2904 AU30): the census, the enforced set, the enrolment since a base and the runner probe, and `run_registered_runner`, which pairs its two writers to stay under the argument limit. Qualified names only: `lib.rs` has functions of its own sharing the bare ones"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mutate::census",
+    "mutate::enforced_set",
+    "mutate::enrolled_since",
+    "mutate::unresolvable",
+    "run_registered_runner",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "&config::ParseCache::off()" },
+  { primitive = "pair-arguments", functions = [
+    "run_registered_runner",
+  ], pair = [
+    "out",
+    "err",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run_registered_runner(root: &Path, id: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let absent = mutate::unresolvable(root, id);
+    let other = shape::unresolvable(root, id);
+    writeln!(out, "{absent:?}")?;
+    writeln!(err, "{other:?}")?;
+    Ok(ExitCode::Success)
+}
+
+fn run_mutate(cache: &config::ParseCache, root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let note = "mutate::census(root)";
+    mutate::census(root);
+    run_registered_runner(root, "x", out, err)
+}
+"""
+after = """
+fn run_registered_runner(cache: &config::ParseCache, root: &Path, id: &str, (out, err): (&mut dyn Write, &mut dyn Write)) -> Result<ExitCode> {
+    let absent = mutate::unresolvable(cache, root, id);
+    let other = shape::unresolvable(root, id);
+    writeln!(out, "{absent:?}")?;
+    writeln!(err, "{other:?}")?;
+    Ok(ExitCode::Success)
+}
+
+fn run_mutate(cache: &config::ParseCache, root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let note = "mutate::census(root)";
+    mutate::census(cache, root);
+    run_registered_runner(cache, root, "x", (out, err))
+}
+"""

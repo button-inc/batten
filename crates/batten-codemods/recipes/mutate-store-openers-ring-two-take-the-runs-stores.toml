@@ -1,0 +1,71 @@
+requires = "^1.18"
+summary = "The callers of the mutation sweep's unit-store openers take where the run keeps its unit stores (AU31): the stable witnesses (`keep`, `witnesses`, `clear`, by their qualified spellings outside `stable.rs`), the row record (`record_row`, `recorded_rows`), the reach journal (`journal`, `journal_text`) and the case walk (`units_of`, `case_dirs`); cases hand the disk set until they own an in-memory one"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/stable.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/tests/it/receipt_publish.rs",
+  "crates/batten/tests/it/mutate_schema.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "keep",
+    "witnesses",
+    "clear",
+    "super::stable::keep",
+    "super::stable::witnesses",
+    "super::stable::clear",
+    "super::super::stable::witnesses",
+    "record_row",
+    "recorded_rows",
+    "super::recorded_rows",
+    "journal",
+    "self::journal",
+    "journal_text",
+    "batten::mutate::schema::journal",
+    "batten::mutate::schema::journal_text",
+    "units_of",
+    "case_dirs",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn witnesses(base: &Path) -> Witness {
+    let rows = super::schema::units_for(stores, base, false);
+    let note = "witnesses(base)"; // a decoy in a string
+    Witness::from(rows)
+}
+fn judge(base: &Path) -> bool {
+    // witnesses(base) in a comment
+    super::stable::witnesses(base).is_empty() && x::witnesses(base).is_empty()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn empty() {
+        assert!(super::witnesses(&base).is_empty());
+        assert!(witnesses(&base).is_empty());
+    }
+}
+"""
+after = """
+pub fn witnesses(stores: &dyn batten_facts::unit_store::Stores, base: &Path) -> Witness {
+    let rows = super::schema::units_for(stores, base, false);
+    let note = "witnesses(base)"; // a decoy in a string
+    Witness::from(rows)
+}
+fn judge(base: &Path) -> bool {
+    // witnesses(base) in a comment
+    super::stable::witnesses(stores, base).is_empty() && x::witnesses(base).is_empty()
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn empty() {
+        assert!(super::witnesses(&base).is_empty());
+        assert!(witnesses(&batten_facts::unit_store::OnDisk, &base).is_empty());
+    }
+}
+"""

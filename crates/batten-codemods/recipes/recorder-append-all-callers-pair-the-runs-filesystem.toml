@@ -1,0 +1,15 @@
+requires = "^1.9"
+summary = "Callers of `recorder::append_all` pass the run's filesystem paired with the git directory (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "crate::recorder::append_all",
+  ], pair = [
+    "files",
+    "git_dir",
+  ], at = [
+    0,
+    3,
+  ] },
+]

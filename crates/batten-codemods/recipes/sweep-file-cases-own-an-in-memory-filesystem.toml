@@ -1,0 +1,185 @@
+requires = "^1.24"
+summary = "A sweep case over functions that take the filesystem hands them its own in-memory one, never a scratch directory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs", "crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "fixture",
+  ], to = "memory.scratch", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+    "same_bytes_is_every_byte_alike_across_chunks",
+    "the_reach_seal_moves_with_a_source_and_not_with_build_output",
+    "a_packages_build_output_is_its_own_out_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "put",
+  ], to = "memory.put", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+    "fs::write",
+  ], to = "memory.write_at", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+    "same_bytes_is_every_byte_alike_across_chunks",
+    "the_reach_seal_moves_with_a_source_and_not_with_build_output",
+    "a_packages_build_output_is_its_own_out_dir",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+    "fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+    "same_bytes_is_every_byte_alike_across_chunks",
+    "the_reach_seal_moves_with_a_source_and_not_with_build_output",
+    "a_packages_build_output_is_its_own_out_dir",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&memory", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+    "same_bytes_is_every_byte_alike_across_chunks",
+    "the_reach_seal_moves_with_a_source_and_not_with_build_output",
+    "a_packages_build_output_is_its_own_out_dir",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "&memory", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+    "same_bytes_is_every_byte_alike_across_chunks",
+    "the_reach_seal_moves_with_a_source_and_not_with_build_output",
+    "a_packages_build_output_is_its_own_out_dir",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_mutated_nextest_config_is_not_the_harness",
+    "a_declared_profile_is_kept_and_an_undeclared_one_is_not",
+    "a_rows_case_files_are_the_other_files_naming_its_case",
+    "a_runs_case_index_is_its_own",
+    "a_rego_case_lives_only_in_the_sibling_defining_its_exact_rule",
+    "a_shallow_walk_stays_put_and_a_deep_one_skips_hidden_and_target",
+    "a_suites_binary_is_the_deepest_root_file_above_it",
+    "a_rego_row_declares_its_own_case_only_by_an_exact_test_rule",
+    "collecting_files_enters_every_directory_but_hidden_and_target",
+    "a_pytest_suite_counts_its_test_functions",
+    "a_recorded_build_embeds_what_its_dep_info_names",
+    "a_suites_binary_is_the_deepest_target_root_that_holds_it",
+    "a_registered_run_refuses_a_shard_shard_parsed_never_yields",
+    "same_bytes_is_every_byte_alike_across_chunks",
+    "the_reach_seal_moves_with_a_source_and_not_with_build_output",
+    "a_packages_build_output_is_its_own_out_dir",
+  ], statement = "let memory = batten_fsio::memory::Memory::new();" },
+]
+
+[[fixtures]]
+before = """
+fn a_pytest_suite_counts_its_test_functions() {
+    let root = fixture("total-cases");
+    put(&root, "a.py", "fixture(1)");
+    std::fs::write(root.join("b"), "x").unwrap();
+    assert_eq!(total_cases(&batten_fsio::disk::Disk, &root), 3);
+}
+
+fn another_case() {
+    let root = fixture("total-cases");
+    put(&root, "a.py", "x");
+}
+"""
+after = """
+fn a_pytest_suite_counts_its_test_functions() {
+    let memory = batten_fsio::memory::Memory::new();
+    let root = memory.scratch("total-cases");
+    memory.put(&root, "a.py", "fixture(1)");
+    memory.write_at(root.join("b"), "x").unwrap();
+    assert_eq!(total_cases(&memory, &root), 3);
+}
+
+fn another_case() {
+    let root = fixture("total-cases");
+    put(&root, "a.py", "x");
+}
+"""

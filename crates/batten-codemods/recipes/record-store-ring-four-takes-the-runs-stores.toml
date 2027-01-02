@@ -1,0 +1,50 @@
+requires = "^1.16"
+summary = "the record store's last callers take where the run keeps its unit stores (AU31): a claim's token read, the sweep's pass bookkeeping, a step with no inputs and `claim adopt`; the cases hand the disk until each moves to an in-memory set"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "receipt_on_the_same_base",
+    "claimed_token",
+    "claim::claimed_token",
+    "crate::claim::claimed_token",
+    "batten::claim::claimed_token",
+    "receipted",
+    "super::receipted",
+    "promote_passed",
+    "promote_pending",
+    "case_with",
+    "key_ran_passes",
+    "answer_no_files",
+    "crate::step::answer_no_files",
+    "run_claim_adopt",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn claimed_token(files: &dyn Files, receipts: &Path, branch: &str) -> Option<String> {
+    let body = claim_text(stores, files, &receipts.join(branch))?;
+    Some(body)
+}
+fn judge(files: &dyn Files, receipts: &Path) -> bool {
+    let note = "claimed_token(files, receipts, b)"; // a decoy in a string
+    crate::claim::claimed_token(files, receipts, "b").is_some()
+}
+fn other(files: &dyn Files, receipts: &Path) -> bool {
+    lease::claimed_token(files, receipts, "b").is_some() // a longer path names another function
+}
+"""
+after = """
+pub fn claimed_token(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, receipts: &Path, branch: &str) -> Option<String> {
+    let body = claim_text(stores, files, &receipts.join(branch))?;
+    Some(body)
+}
+fn judge(files: &dyn Files, receipts: &Path) -> bool {
+    let note = "claimed_token(files, receipts, b)"; // a decoy in a string
+    crate::claim::claimed_token(stores, files, receipts, "b").is_some()
+}
+fn other(files: &dyn Files, receipts: &Path) -> bool {
+    lease::claimed_token(files, receipts, "b").is_some() // a longer path names another function
+}
+"""

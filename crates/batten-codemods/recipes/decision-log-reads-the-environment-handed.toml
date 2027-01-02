@@ -1,0 +1,44 @@
+requires = "^1.22"
+summary = "The decision log is placed under the environment it is handed: its directory, append, load, shard and attribution readers take `env` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/decision.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "decisions_dir",
+    "append",
+    "load_all",
+    "shard_path",
+    "attribution_for",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "decisions_dir",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn decisions_dir(repo_root: &Path) -> Result<PathBuf> {
+    let note = "decisions_dir(repo_root)";
+    Ok(state::repo_state_dir(&crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), repo_root))?.join(D))
+}
+pub fn load_all(repo_root: &Path) -> Result<Vec<DecisionRecord>> {
+    let dir = decisions_dir(repo_root)?;
+    let _ = crate::durable::append(&dir, "");
+    Ok(Vec::new())
+}
+"""
+after = """
+fn decisions_dir(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<PathBuf> {
+    let note = "decisions_dir(repo_root)";
+    Ok(state::repo_state_dir(&crate::git::state_checkout(env, repo_root))?.join(D))
+}
+pub fn load_all(env: &batten_ambient::host::HostEnv, repo_root: &Path) -> Result<Vec<DecisionRecord>> {
+    let dir = decisions_dir(env, repo_root)?;
+    let _ = crate::durable::append(&dir, "");
+    Ok(Vec::new())
+}
+"""

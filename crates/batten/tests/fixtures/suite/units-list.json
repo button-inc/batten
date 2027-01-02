@@ -1,0 +1,66 @@
+[
+  {
+    "diff": "--- units/src/lib.rs\n+++ replace read -> String with String::new()\n@@ -1,5 +1,5 @@\n /// The text of unit `n`'s file.\n #[must_use]\n pub fn read(n: usize) -> String {\n-    std::fs::read_to_string(format!(\"u/{n}.txt\")).unwrap_or_default()\n+    String::new() /* ~ changed by cargo-mutants ~ */\n }\n",
+    "file": "units/src/lib.rs",
+    "function": {
+      "function_name": "read",
+      "return_type": "-> String",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 5
+        },
+        "start": {
+          "column": 1,
+          "line": 1
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "units/src/lib.rs:4:5: replace read -> String with String::new()",
+    "package": "units",
+    "replacement": "String::new()",
+    "span": {
+      "end": {
+        "column": 70,
+        "line": 4
+      },
+      "start": {
+        "column": 5,
+        "line": 4
+      }
+    }
+  },
+  {
+    "diff": "--- units/src/lib.rs\n+++ replace read -> String with \"xyzzy\".into()\n@@ -1,5 +1,5 @@\n /// The text of unit `n`'s file.\n #[must_use]\n pub fn read(n: usize) -> String {\n-    std::fs::read_to_string(format!(\"u/{n}.txt\")).unwrap_or_default()\n+    \"xyzzy\".into() /* ~ changed by cargo-mutants ~ */\n }\n",
+    "file": "units/src/lib.rs",
+    "function": {
+      "function_name": "read",
+      "return_type": "-> String",
+      "span": {
+        "end": {
+          "column": 2,
+          "line": 5
+        },
+        "start": {
+          "column": 1,
+          "line": 1
+        }
+      }
+    },
+    "genre": "FnValue",
+    "name": "units/src/lib.rs:4:5: replace read -> String with \"xyzzy\".into()",
+    "package": "units",
+    "replacement": "\"xyzzy\".into()",
+    "span": {
+      "end": {
+        "column": 70,
+        "line": 4
+      },
+      "start": {
+        "column": 5,
+        "line": 4
+      }
+    }
+  }
+]

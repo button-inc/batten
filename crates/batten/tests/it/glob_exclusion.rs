@@ -158,7 +158,7 @@ fn a_malformed_exclusion_is_refused_at_load() {
 #[test]
 fn an_exclusion_with_no_glob_to_subtract_from_is_refused() {
     // It would narrow nothing while reading as a narrowing.
-    let dir = Fixture::new("glob-exclusion-no-glob")
+    let dir = crate::common::Held::named("glob-exclusion-no-glob")
         .config(
             "version = 1\n\
              \n\

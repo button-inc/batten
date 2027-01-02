@@ -1,0 +1,46 @@
+requires = "^1.3"
+summary = "The resolve cases run on a fresh in-memory tree each (AU31): a tree's own filesystem takes the edits a case makes, and its own cache is handed to the resolve layer, never one over the disk"
+edition = "2024"
+roots = ["crates/batten/src/resolve.rs"]
+steps = [
+  { primitive = "redirect-calls", from = ["fs::remove_file"], to = "remove_file" },
+  { primitive = "redirect-calls", from = ["fs::create_dir_all"], to = "create_dir_all" },
+  { primitive = "respell-leading-argument", functions = [
+    "resolve_with_env",
+    "committed_here",
+  ], from = ["&config::ParseCache::off()"], to = "dir.cache()", within = [
+    "a_committed_authority_declaring_no_rules_gets_no_default_rule",
+    "a_key_no_layer_set_reads_default_and_an_authority_key_reads_repo_config",
+    "a_key_no_layer_set_reports_the_default_alone",
+    "a_local_file_adds_an_output_pattern_and_may_not_redefine_one",
+    "a_local_file_adds_paths_and_narrows_scope_under_its_own_layer",
+    "a_local_file_may_add_a_redirect_class_the_authority_does_not_claim",
+    "a_local_file_may_not_redefine_a_committed_redirect",
+    "a_present_but_invalid_authority_still_refuses",
+    "a_set_receipt_key_carries_a_source",
+    "an_authority_declaring_no_redirect_resolves_an_empty_table",
+    "an_empty_authority_attributes_its_undeclared_tables_to_the_default",
+    "an_empty_env_var_means_unset_not_invalid",
+    "an_empty_fail_on_warning_env_var_means_unset_not_invalid",
+    "an_invalid_local_file_is_a_usage_error",
+    "an_unconfigured_repository_resolves_to_the_default_layer",
+    "an_unparseable_fail_on_warning_env_value_is_a_usage_error",
+    "contributors_are_emitted_in_declaration_order_and_end_with_the_winner",
+    "default_wins_when_no_layer_speaks",
+    "env_beats_the_local_file_and_is_raise_only",
+    "every_emitted_key_carries_a_source",
+    "every_key_of_an_unconfigured_repository_is_attributed_to_default",
+    "flag_beats_env_and_is_raise_only",
+    "local_file_may_add_a_rule",
+    "local_file_may_not_redefine_a_committed_rule",
+    "local_file_may_not_weaken",
+    "local_file_may_tighten",
+    "repo_config_beats_default",
+    "resolution_is_byte_stable",
+    "the_default_rule_survives_resolution",
+    "the_local_file_may_not_restate_an_authority_only_key",
+    "turning_fail_on_warning_off_below_an_unset_authority_is_allowed",
+    "unknown_env_value_is_a_usage_error",
+    "zero_config_resolution_is_byte_stable",
+  ] },
+]

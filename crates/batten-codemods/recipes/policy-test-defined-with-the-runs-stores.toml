@@ -1,0 +1,33 @@
+requires = "^1.18"
+summary = "`policy::test` reads and writes its suite program's cache through where the run keeps its unit stores (AU31): it takes them first, `policy.rs`'s own bare calls hand theirs"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "test",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn test(bundle: &Bundle, input: &str) -> Result<Suite> {
+    let note = "test(bundle, input)"; // a decoy in a string
+    verdicts(bundle)
+}
+pub fn case(stores: &dyn Stores, bundle: &Bundle) {
+    // test(bundle, "{}") in a comment
+    let _ = test(bundle, "{}");
+    let _ = other::test(bundle, "{}");
+}
+"""
+after = """
+pub fn test(stores: &dyn batten_facts::unit_store::Stores, bundle: &Bundle, input: &str) -> Result<Suite> {
+    let note = "test(bundle, input)"; // a decoy in a string
+    verdicts(bundle)
+}
+pub fn case(stores: &dyn Stores, bundle: &Bundle) {
+    // test(bundle, "{}") in a comment
+    let _ = test(stores, bundle, "{}");
+    let _ = other::test(bundle, "{}");
+}
+"""

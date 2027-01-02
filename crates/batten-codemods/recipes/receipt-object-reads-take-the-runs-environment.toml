@@ -1,0 +1,65 @@
+requires = "^1.22"
+summary = "A receipt pull's local object reads open the repository under the run's environment: `body_of`, `blob_gap` and `slot_walk` take `env` from the holders of the run's cache (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/land/receipts.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "body_of",
+    "blob_gap",
+    "slot_walk",
+    "super::blob_gap",
+    "lease::odb_object",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "body_of",
+    "slot_walk",
+    "lease::odb_object",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "body_of",
+    "blob_gap",
+    "slot_walk",
+    "slot_listings",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn held_slot(cache: &ParseCache, repo: &Path) -> Result<Held> {
+    let note = "body_of(&objects, repo, id, kind)";
+    let read = |id: &str, kind| body_of(&objects, repo, id, kind);
+    todo!()
+}
+fn slot_listings(env: &batten_ambient::host::HostEnv, repo: &Path) {
+    let _ = slot_walk(&objects, repo, head);
+}
+fn slot_walk(objects: &Objects, repo: &Path, head: &str) -> Result<()> {
+    let commit = body_of(objects, repo, head, Kind::Commit)?;
+    Ok(())
+}
+fn body_of(fetched: &Objects, repo: &Path, id: &str, kind: Kind) -> Result<Vec<u8>> {
+    let kept = other::odb_object(repo, id);
+    let (found, data) = lease::odb_object(repo, id)?;
+    Ok(data)
+}
+"""
+after = """
+fn held_slot(cache: &ParseCache, repo: &Path) -> Result<Held> {
+    let note = "body_of(&objects, repo, id, kind)";
+    let read = |id: &str, kind| body_of(&cache.env(), &objects, repo, id, kind);
+    todo!()
+}
+fn slot_listings(env: &batten_ambient::host::HostEnv, repo: &Path) {
+    let _ = slot_walk(env, &objects, repo, head);
+}
+fn slot_walk(env: &batten_ambient::host::HostEnv, objects: &Objects, repo: &Path, head: &str) -> Result<()> {
+    let commit = body_of(env, objects, repo, head, Kind::Commit)?;
+    Ok(())
+}
+fn body_of(env: &batten_ambient::host::HostEnv, fetched: &Objects, repo: &Path, id: &str, kind: Kind) -> Result<Vec<u8>> {
+    let kept = other::odb_object(repo, id);
+    let (found, data) = lease::odb_object(env, repo, id)?;
+    Ok(data)
+}
+"""

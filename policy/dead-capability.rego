@@ -49,11 +49,11 @@
 # a `[[pattern]]` row is a static string. Every test here is a string builtin,
 # the spelling `cfg-gated-test.rego` uses for the same reason.
 #
-#MUTANT-SUITE crates/batten/tests/it/dead_capability.rs
-#MUTANT declaration-arm-dropped|s@^\tnot declared_unreached(verb)$@\ttrue@|a_branch_that_adds_a_verb_with_a_declaration_is_clean
-#MUTANT ratchet-may-read-untouched|s@^\tSURFACE in touched$@\ttrue@|a_pre_existing_unreached_verb_survives_an_unrelated_edit
-#MUTANT base-may-read-as-empty|s@\tnot base_verbs\[verb\]$@\ttrue@|a_pre_existing_unreached_verb_survives_an_edit_to_the_surface
-#MUTANT reach-may-read-as-absent|s@^\tnot reached(verb)$@\ttrue@|a_branch_that_adds_a_wired_verb_is_clean
+#MUTANT-SUITE policy:policy/dead-capability.rego
+#MUTANT declaration-arm-dropped|s@^\tnot declared_unreached(verb)$@\ttrue@|test_a_branch_that_adds_a_verb_with_a_declaration_is_clean
+#MUTANT ratchet-may-read-untouched|s@^\tSURFACE in touched$@\ttrue@|test_a_pre_existing_unreached_verb_survives_an_unrelated_edit
+#MUTANT base-may-read-as-empty|s@\tnot base_verbs\[verb\]$@\ttrue@|test_a_pre_existing_unreached_verb_survives_an_edit_to_the_surface
+#MUTANT reach-may-read-as-absent|s@^\tnot reached(verb)$@\ttrue@|test_a_branch_that_adds_a_wired_verb_is_clean
 # METADATA
 # description: |
 #   The schema binding, which `every-package-binds-input` refuses a package for
@@ -73,7 +73,16 @@ import rego.v1
 rules contains "verb reach missing"
 
 # The file the `CommandDecl` table lives in. One spelling, read three times.
-SURFACE := "crates/batten/src/surface.rs"
+#
+# IT MOVED, AND THE MOVE WAS CAUGHT BY THIS MODULE'S OWN VACUITY ARM (CLOUD-2789).
+# The table left `surface.rs` for `surface_table.rs` when the command surface
+# became data of its own; read at the old path the head held zero verbs, and the
+# arm refused rather than report clean over a surface it could not read.
+SURFACE := "crates/batten/src/surface_table.rs"
+
+# Where the table lived before that move: a base from before the split reads
+# its verbs here, or every pre-existing verb would read as one the branch added.
+FORMER_SURFACE := "crates/batten/src/surface.rs"
 
 # The surfaces a production caller may live in: whatever the row's `line_sources`
 # filled, minus the surface file itself and the crate.
@@ -97,7 +106,7 @@ call_surfaces contains path if {
 # `undefined`: the engine emits `null` where the base would not resolve, and
 # `not input.tree["base-delta"]` is dead for exactly that value.
 delta := d if {
-	d := input.tree["base-delta"]
+	d = input.tree["base-delta"]
 	is_object(d)
 }
 
@@ -125,11 +134,18 @@ touched contains path if {
 # than unreadable: a new surface file declaring a verb nothing reaches is the
 # same defect arriving in one commit instead of two.
 base_lines := lines if {
-	lines := delta["base-lines"][SURFACE]
+	lines = delta["base-lines"][SURFACE]
+}
+
+# A base from before the table moved holds it at its former path.
+base_lines := lines if {
+	not delta["base-lines"][SURFACE]
+	lines = delta["base-lines"][FORMER_SURFACE]
 }
 
 base_lines := [] if {
 	not delta["base-lines"][SURFACE]
+	not delta["base-lines"][FORMER_SURFACE]
 }
 
 # The verb path a `CommandDecl` line declares, or undefined.
@@ -141,13 +157,13 @@ decl_path(line) := verb if {
 	trimmed := trim_space(line)
 	startswith(trimmed, "path: \"")
 	rest := trim_prefix(trimmed, "path: \"")
-	verb := split(rest, "\"")[0]
+	verb = split(rest, "\"")[0]
 	verb != ""
 }
 
 verbs_in(lines) := {verb |
 	some line in lines
-	verb := decl_path(line)
+	verb = decl_path(line)
 }
 
 declared_verbs := verbs_in(input.tree.lines[SURFACE])
@@ -232,9 +248,9 @@ harness_json(path) if {
 #
 # Keeping the LEADING space is what separates the two: a call has a space before
 # the verb because something invoked it, and a `path:` literal has a quote there.
-# So the tail may be a space, a quote, or the end of the text, and the head may
-# not.
-CALL_TAIL := {" ", "\"", "'", "`"}
+# So the tail may be a space, a quote, a `)` closing the `$(…)` or `(…)` the call
+# ran in, or the end of the text, and the head may not.
+CALL_TAIL := {" ", "\"", "'", "`", ")"}
 
 invokes(text, verb) if {
 	some tail in CALL_TAIL
@@ -247,10 +263,27 @@ invokes(text, verb) if {
 
 reached(verb) if {
 	some path in call_surfaces
-	text := code_text(path)
+	text = code_text(path)
 	contains(text, "batten")
 	invokes(text, verb)
 }
+
+# A `[[step]]` row that runs the verb reaches it (CLOUD-2974). The step table is
+# the land loop's authority, so a verb a step runs is wired. This reads the PARSED
+# table's `run` argv, never `batten.toml`'s text: a remedy sentence naming a verb is
+# still not a caller, which is why `batten.toml` stays out of `line_sources`.
+reached(verb) if {
+	some step in object.get(object.get(input.tree, "documents", {}), ["batten.toml", "step"], [])
+	argv := step.run
+	is_array(argv)
+	argv[0] == "batten"
+	invoked := concat(" ", array.slice(argv, 1, count(argv)))
+	step_runs(invoked, verb)
+}
+
+step_runs(invoked, verb) if invoked == verb
+
+step_runs(invoked, verb) if startswith(invoked, concat("", [verb, " "]))
 
 # The author declared that nothing reaches it, and why.
 #
@@ -355,13 +388,44 @@ surface_with(verb) := [
 ]
 
 tree_with(lines, base, callers) := {"tree": {
-	"lines": object.union({"crates/batten/src/surface.rs": lines}, callers),
+	"lines": object.union({"crates/batten/src/surface_table.rs": lines}, callers),
 	"base-delta": {
 		"added": [],
+		"edited": ["crates/batten/src/surface_table.rs"],
+		"base-lines": {"crates/batten/src/surface_table.rs": base},
+	},
+}}
+
+# THE FIXTURES SPELL THE PATHS, never `SURFACE`: the evaluator leaves a rule
+# reference used as an object key unresolved, so `{SURFACE: lines}` keyed nothing
+# and every refusing case here read clean.
+
+# A base from before the table moved: the head holds it at `SURFACE`, the base
+# at `FORMER_SURFACE`, and the table's move is an add.
+pre_split_with(lines, base) := {"tree": {
+	"lines": {"crates/batten/src/surface_table.rs": lines},
+	"base-delta": {
+		"added": ["crates/batten/src/surface_table.rs"],
 		"edited": ["crates/batten/src/surface.rs"],
 		"base-lines": {"crates/batten/src/surface.rs": base},
 	},
 }}
+
+# THE MOVE IS NOT AN ADD (CLOUD-2789). Reading only `SURFACE` in a base from
+# before the split made every verb read new, so moving the table refused every
+# unreached one.
+test_a_verb_the_former_surface_declared_survives_the_move if {
+	count(violation) == 0 with input as pre_split_with(
+		surface_with("lease acquire"),
+		surface_with("lease acquire"),
+	)
+}
+
+# AND THE FALLBACK IS NOT A PASS: a verb the former surface lacked is still new.
+test_a_verb_added_across_the_move_is_refused if {
+	some v in violation with input as pre_split_with(surface_with("lease acquire"), [])
+	v.verdict == "verb reach missing"
+}
 
 test_a_branch_that_adds_an_unreached_verb_is_refused if {
 	some v in violation with input as tree_with(surface_with("lease acquire"), [], {})
@@ -374,6 +438,26 @@ test_a_branch_that_adds_a_wired_verb_is_clean if {
 		[],
 		{"mise.toml": ["run = 'batten lease acquire --ttl 60'"]},
 	)
+}
+
+# A VERB ONLY A STEP RUNS IS REACHED (CLOUD-2974): the step table is a caller.
+test_a_verb_only_a_step_runs_is_clean if {
+	input_tree := tree_with(surface_with("land corpus"), [], {})
+	count(violation) == 0 with input as {"tree": object.union(input_tree.tree, {"documents": {"batten.toml": {"step": [{
+		"id": "lap:corpus",
+		"run": ["batten", "land", "corpus", "--check"],
+	}]}}})}
+}
+
+# AND A VERB A STEP ONLY NAMES IN PROSE IS NOT: a remedy is not a run.
+test_a_verb_a_step_only_names_in_prose_is_refused if {
+	input_tree := tree_with(surface_with("land corpus"), [], {})
+	some v in violation with input as {"tree": object.union(input_tree.tree, {"documents": {"batten.toml": {"step": [{
+		"id": "lap:other",
+		"run": ["batten", "check"],
+		"remedy": "run batten land corpus",
+	}]}}})}
+	v.verdict == "verb reach missing"
 }
 
 # A CALL THAT ENDS ITS ENCLOSING STRING IS STILL A CALL (review of #928). This is
@@ -412,7 +496,7 @@ test_the_surface_declaration_is_not_its_own_caller if {
 # rejected: an untouched surface must refuse nothing at all.
 test_a_pre_existing_unreached_verb_survives_an_unrelated_edit if {
 	count(violation) == 0 with input as {"tree": {
-		"lines": {"crates/batten/src/surface.rs": surface_with("lease acquire")},
+		"lines": {"crates/batten/src/surface_table.rs": surface_with("lease acquire")},
 		"base-delta": {
 			"added": [],
 			"edited": ["README.md"],
@@ -499,7 +583,7 @@ test_a_hook_command_in_harness_json_reaches_its_verb if {
 
 test_could_not_look_is_reported_rather_than_passed if {
 	some v in violation with input as {"tree": {
-		"lines": {"crates/batten/src/surface.rs": surface_with("lease acquire")},
+		"lines": {"crates/batten/src/surface_table.rs": surface_with("lease acquire")},
 		"base-delta": null,
 	}}
 	v.verdict == "diff read absent"

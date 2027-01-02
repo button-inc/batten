@@ -1,0 +1,37 @@
+requires = "^1.23"
+summary = "A held landing's entry and phases are timed on the run's clock (CLOUD-2904 AU30): `land::Hold::new` takes it, a case its own"
+edition = "2024"
+roots = [
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "Hold::new",
+    "land::Hold::new",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "&cache.clock()", test_arg = "&batten_ambient::clock::Clock::default()" },
+]
+
+[[fixtures]]
+before = """
+fn run_land_lap(cache: &ParseCache) {
+    let note = "Hold::new(true)";
+    let hold = land::Hold::new(hold);
+    let other = Other::new(hold);
+}
+#[test]
+fn a_case() {
+    let hold = Hold::new(true);
+}
+"""
+after = """
+fn run_land_lap(cache: &ParseCache) {
+    let note = "Hold::new(true)";
+    let hold = land::Hold::new(&cache.clock(), hold);
+    let other = Other::new(hold);
+}
+#[test]
+fn a_case() {
+    let hold = Hold::new(&batten_ambient::clock::Clock::default(), true);
+}
+"""

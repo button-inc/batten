@@ -1,0 +1,13 @@
+requires = "^1.3"
+summary = "The committed authority is resolved through the run's parse cache (AU26, AU31), never the process-wide one: `resolve`, `resolve_with_env`, `committed`, `committed_here` and `authority` take `cache: &config::ParseCache`, and every call in the crate passes the cache in reach, so a case's in-memory filesystem and its own counts reach every layer"
+edition = "2024"
+roots = ["crates/batten/src/resolve.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resolve",
+    "resolve_with_env",
+    "committed",
+    "committed_here",
+    "authority",
+  ], param = "cache: &config::ParseCache", arg = "cache", test_arg = "&config::ParseCache::off()" },
+]

@@ -1,0 +1,86 @@
+requires = "^1.23"
+summary = "A wait entry's time line is the run's clock (CLOUD-2904 AU30): `recorder::record_wait_entry` takes it, holders of the run's cache hand `&cache.clock()`, the process-wide output-wait hook (which carries no run, like its disk) the host's, a case its own"
+edition = "2024"
+roots = [
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/record.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/land.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_wait_entry",
+    "recorder::record_wait_entry",
+    "crate::recorder::record_wait_entry",
+  ], param = "clock: &batten_ambient::clock::Clock", arg = "clock", test_arg = "&batten_ambient::clock::Clock::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "recorder::record_wait_entry",
+    "crate::recorder::record_wait_entry",
+  ], from = [
+    "clock",
+  ], to = "&cache.clock()", within = [
+    "hold_decide",
+    "held_slot",
+    "attempt",
+    "publish_slot",
+    "publish_over",
+    "pull_rows",
+    "retain_shared",
+    "replace_slot",
+    "retain_at_entry",
+    "run_land_singleton",
+    "provision_the_lap",
+    "run_land_fast_forward",
+    "run_land_wait",
+    "disk_admits",
+    "step_lock_ending",
+    "say_waiting",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "recorder::record_wait_entry",
+  ], from = [
+    "clock",
+  ], to = "&batten_ambient::clock::Clock::host()", within = [
+    "install_process_hooks",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn record_wait_entry(env: &HostEnv, root: &Path, line: &str) {
+    let at = std::time::SystemTime::now();
+}
+fn say_waiting(cache: &ParseCache, root: &Path) {
+    let note = "record_wait_entry(";
+    crate::recorder::record_wait_entry(&cache.env(), root, "waiting");
+}
+pub fn install_process_hooks() {
+    install(|root, line| {
+        recorder::record_wait_entry(&current(), root, line);
+    });
+}
+#[test]
+fn a_case() {
+    crate::recorder::record_wait_entry(&env, &root, "line");
+}
+"""
+after = """
+pub fn record_wait_entry(clock: &batten_ambient::clock::Clock, env: &HostEnv, root: &Path, line: &str) {
+    let at = std::time::SystemTime::now();
+}
+fn say_waiting(cache: &ParseCache, root: &Path) {
+    let note = "record_wait_entry(";
+    crate::recorder::record_wait_entry(&cache.clock(), &cache.env(), root, "waiting");
+}
+pub fn install_process_hooks() {
+    install(|root, line| {
+        recorder::record_wait_entry(&batten_ambient::clock::Clock::host(), &current(), root, line);
+    });
+}
+#[test]
+fn a_case() {
+    crate::recorder::record_wait_entry(&batten_ambient::clock::Clock::default(), &env, &root, "line");
+}
+"""

@@ -1,0 +1,16 @@
+error[E0603]: tuple struct constructor `WorktreeRoot` is private
+ --> tests/compile_fail/a_worktree_root_made_unchecked.rs
+  |
+  |     let _ = batten_core::git::WorktreeRoot(std::path::PathBuf::from("/anywhere"));
+  |                               ^^^^^^^^^^^^ private tuple struct constructor
+  |
+ ::: src/git.rs
+  |
+  | pub struct WorktreeRoot(PathBuf);
+  |                         ------- a constructor is private if any of the fields is private
+  |
+note: the tuple struct constructor `WorktreeRoot` is defined here
+ --> src/git.rs
+  |
+  | pub struct WorktreeRoot(PathBuf);
+  | ^^^^^^^^^^^^^^^^^^^^^^^

@@ -156,7 +156,8 @@ fn the_json_channel_answers_even_when_clean() {
     );
 
     assert_eq!(code(&output), 0);
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("valid JSON");
     assert_eq!(document["problems"].as_array().unwrap().len(), 0);
     carries_no_prose(&output);
 }
@@ -301,19 +302,7 @@ fn the_env_spelling_of_the_ladder_promotes_too() {
         .args(["design", "audit"])
         .current_dir(&dir)
         .env("BATTEN_STRICTNESS", "strict")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            child
-                .stdin
-                .take()
-                .expect("stdin is piped")
-                .write_all(corpus(&[row]).as_bytes())?;
-            child.wait_with_output()
-        })
+        .output_with_stdin(&corpus(&[row]))
         .expect("run batten");
 
     assert_eq!(code(&output), 2);
@@ -446,7 +435,8 @@ fn the_json_document_carries_the_same_pointers_and_no_content() {
     );
 
     assert_eq!(code(&output), 2);
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("valid JSON");
     let problem = &document["problems"][0];
     assert_eq!(problem["id"], "design-duplicate-claim-id");
     assert_eq!(problem["claim"], "dup");
@@ -465,7 +455,8 @@ fn the_audit_verb_is_read_effect_on_the_derived_allowlist() {
     // derived from, and this one opens no file and spawns nothing.
     let dir = repo("design-spec", "version = 1\n");
     let output = common::run(&dir, &["spec", "--format", "json"]);
-    let spec: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("valid JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("valid JSON");
 
     let noun = node(&spec, "design").expect("the noun is in the spec");
     assert_eq!(
@@ -480,7 +471,10 @@ fn the_audit_verb_is_read_effect_on_the_derived_allowlist() {
 }
 
 /// The spec node at `path`, found by walking the emitted tree.
-fn node<'a>(spec: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+fn node<'a>(
+    spec: &'a batten_facts::json::Value,
+    path: &str,
+) -> Option<&'a batten_facts::json::Value> {
     if spec["path"] == path {
         return Some(spec);
     }

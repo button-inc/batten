@@ -1,0 +1,121 @@
+requires = "^1.24"
+summary = "The sweep's tree digest and staged copy read the filesystem the run holds (CLOUD-2904 AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "tree_digest",
+    "schema::tree_digest",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "tree_digest",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "announce_reuse",
+    "record_reach",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "tree_digest",
+  ], from = [
+    "files",
+  ], to = "root.files()", within = [
+    "prebuilt",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "Staged::new",
+  ], param = "files: std::sync::Arc<dyn crate::fsio::files::Files>", arg = "cache.shared_files()", test_arg = "std::sync::Arc::new(crate::fsio::disk::Disk)" },
+  { primitive = "add-leading-argument", functions = [
+    "cargo_pass_key",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&files" },
+  { primitive = "respell-leading-argument", functions = [
+    "cargo_pass_key",
+  ], from = [
+    "cache.files()",
+  ], to = "&*self.files", within = [
+    "record",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "same_bytes",
+    "resource_digest",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&crate::fsio::disk::Disk" },
+  { primitive = "add-leading-argument", functions = [
+    "schema::resource_digest",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "cache.files()", test_arg = "&crate::fsio::disk::Disk" },
+]
+
+[[fixtures]]
+before = """
+pub fn tree_digest(work: &Path) -> Result<String> {
+    walk(work)
+}
+
+fn prebuilt(root: &Sources, work: &Path) -> Result<bool> {
+    // tree_digest(work) in a comment stays
+    Ok(tree_digest(work)? == packed)
+}
+
+fn announce_reuse(cache: &ParseCache, work: &Path) -> Result<()> {
+    let tree = tree_digest(work)?;
+    let mut staged = Staged::new(&cache.env(), root, work)?;
+    Ok(())
+}
+
+fn sync(files: &dyn Files, one: &Path) -> bool {
+    same_bytes(one, one)
+}
+
+impl CargoPass {
+    pub fn record(&self) {
+        let now = cargo_pass_key(&self.root, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let staged = Staged::new(&HostEnv::default(), &root, work.clone()).unwrap();
+        assert_eq!(tree_digest(&root).unwrap(), "tree_digest(x)");
+    }
+}
+"""
+after = """
+pub fn tree_digest(files: &dyn crate::fsio::files::Files, work: &Path) -> Result<String> {
+    walk(work)
+}
+
+fn prebuilt(root: &Sources, work: &Path) -> Result<bool> {
+    // tree_digest(work) in a comment stays
+    Ok(tree_digest(root.files(), work)? == packed)
+}
+
+fn announce_reuse(cache: &ParseCache, work: &Path) -> Result<()> {
+    let tree = tree_digest(cache.files(), work)?;
+    let mut staged = Staged::new(cache.shared_files(), &cache.env(), root, work)?;
+    Ok(())
+}
+
+fn sync(files: &dyn Files, one: &Path) -> bool {
+    same_bytes(files, one, one)
+}
+
+impl CargoPass {
+    pub fn record(&self) {
+        let now = cargo_pass_key(&*self.files, &self.root, 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let staged = Staged::new(std::sync::Arc::new(crate::fsio::disk::Disk), &HostEnv::default(), &root, work.clone()).unwrap();
+        assert_eq!(tree_digest(&crate::fsio::disk::Disk, &root).unwrap(), "tree_digest(x)");
+    }
+}
+"""

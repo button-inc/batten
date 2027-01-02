@@ -1,0 +1,77 @@
+requires = "^1.18"
+summary = "The declared mutation sweep takes the run's suite (AU24): its runner probe, its embedded-subject rebuild and its prebuilt listings go through the run's `Suite`, never a direct cargo spawn"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run_row_suite",
+    "build_if_owed",
+    "nextest_absent",
+    "mutate::nextest_absent",
+    "without_absent_nextest",
+    "judge_row",
+    "sweep_shard",
+    "mutate::sweep_shard",
+    "sweep_owned",
+    "sweep",
+    "run_declared_sweep",
+    "run_mutate_sweep",
+    "mutate_cargo_runner",
+  ], param = "run_suite: &crate::mutate::schema::RunSuite", arg = "run_suite", test_arg = "&crate::mutate::schema::RunSuite::real()" },
+]
+
+[[fixtures]]
+before = """
+pub fn sweep(cache: &ParseCache, root: &Path) -> Sweep {
+    let note = "sweep_owned(cache, root)"; // a decoy in a string
+    sweep_owned(cache, root)
+}
+fn sweep_owned(cache: &ParseCache, root: &Path) -> Sweep {
+    // judge_row(cache) in a comment
+    let listed = schema::sweep(cache, root);
+    let _ = gate.judge_row(cache);
+    judge_row(cache, root)
+}
+fn judge_row(cache: &ParseCache, root: &Path) -> Sweep {
+    Sweep
+}
+fn run_mutate(cache: &ParseCache, run_suite: &RunSuite, root: &Path) {
+    let _ = mutate::nextest_absent(root);
+    let _ = sweep(cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::judge_row(&ParseCache::off(), Path::new("."));
+        let _ = judge_row(&ParseCache::off(), Path::new("."));
+    }
+}
+"""
+after = """
+pub fn sweep(run_suite: &crate::mutate::schema::RunSuite, cache: &ParseCache, root: &Path) -> Sweep {
+    let note = "sweep_owned(cache, root)"; // a decoy in a string
+    sweep_owned(run_suite, cache, root)
+}
+fn sweep_owned(run_suite: &crate::mutate::schema::RunSuite, cache: &ParseCache, root: &Path) -> Sweep {
+    // judge_row(cache) in a comment
+    let listed = schema::sweep(cache, root);
+    let _ = gate.judge_row(cache);
+    judge_row(run_suite, cache, root)
+}
+fn judge_row(run_suite: &crate::mutate::schema::RunSuite, cache: &ParseCache, root: &Path) -> Sweep {
+    Sweep
+}
+fn run_mutate(cache: &ParseCache, run_suite: &RunSuite, root: &Path) {
+    let _ = mutate::nextest_absent(run_suite, root);
+    let _ = sweep(run_suite, cache, root);
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        let _ = super::judge_row(&crate::mutate::schema::RunSuite::real(), &ParseCache::off(), Path::new("."));
+        let _ = judge_row(&crate::mutate::schema::RunSuite::real(), &ParseCache::off(), Path::new("."));
+    }
+}
+"""

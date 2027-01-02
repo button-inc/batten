@@ -28,7 +28,7 @@
 //! `the_committed_table_loads` is the mirror that keeps the predicate from being
 //! tightened into something the real config trips over.
 
-use crate::common::{Fixture, run, stderr};
+use crate::common::{run, stderr};
 
 /// A config declaring one redirect row whose remedy is `mutation`.
 fn config_with(mutation: &str) -> String {
@@ -67,7 +67,7 @@ mutation = "{mutation}"
 /// thesis arriving on the test rather than on a remedy.
 #[test]
 fn a_remedy_naming_an_undeclared_command_is_refused() {
-    let dir = Fixture::new("redirect-resolves-undeclared")
+    let dir = crate::common::Held::named("redirect-resolves-undeclared")
         .config(&config_with("run `batten inspect` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -111,7 +111,7 @@ fn a_remedy_naming_an_undeclared_command_is_refused() {
 /// loosened assertion.
 #[test]
 fn a_remedy_whose_trailing_word_names_no_rule_is_refused() {
-    let dir = Fixture::new("redirect-resolves-nested")
+    let dir = crate::common::Held::named("redirect-resolves-nested")
         .config(&config_with("run `batten show config` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -143,7 +143,7 @@ fn a_remedy_whose_trailing_word_names_no_rule_is_refused() {
 /// the case above, which is the arm CLOUD-418 exists for.
 #[test]
 fn a_remedy_naming_a_declared_command_is_clean() {
-    let dir = Fixture::new("redirect-resolves-declared")
+    let dir = crate::common::Held::named("redirect-resolves-declared")
         .config(&config_with("run `batten config show` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -161,7 +161,7 @@ fn a_remedy_naming_a_declared_command_is_clean() {
 /// than assumed from the code reading.
 #[test]
 fn a_remedy_naming_a_declared_rule_id_is_clean() {
-    let dir = Fixture::new("redirect-resolves-rule-id")
+    let dir = crate::common::Held::named("redirect-resolves-rule-id")
         .config(&config_with("run `batten check a-declared-rule` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -179,7 +179,7 @@ fn a_remedy_naming_a_declared_rule_id_is_clean() {
 /// above — the rule-id arm would be decorative rather than deciding.
 #[test]
 fn a_remedy_naming_an_undeclared_rule_id_is_refused() {
-    let dir = Fixture::new("redirect-resolves-unknown-rule")
+    let dir = crate::common::Held::named("redirect-resolves-unknown-rule")
         .config(&config_with("run `batten check no-such-rule` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -204,7 +204,7 @@ fn a_remedy_naming_an_undeclared_rule_id_is_refused() {
 /// reads the command surface and the rule table rather than a third one.
 #[test]
 fn a_placeholder_operand_is_not_judged() {
-    let dir = Fixture::new("redirect-resolves-placeholder")
+    let dir = crate::common::Held::named("redirect-resolves-placeholder")
         .config(&config_with("run `batten capture show <handle>` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -226,7 +226,7 @@ fn a_remedy_naming_a_non_batten_command_is_not_judged() {
         "run `mise run land` instead",
         "use `git restore` to put it back",
     ] {
-        let dir = Fixture::new("redirect-resolves-foreign")
+        let dir = crate::common::Held::named("redirect-resolves-foreign")
             .config(&config_with(remedy))
             .build();
         let output = run(&dir, &["config", "show"]);
@@ -244,7 +244,7 @@ fn a_remedy_naming_a_non_batten_command_is_not_judged() {
 /// enforce at the call; resolving one here would be a third reading of it.
 #[test]
 fn a_flag_is_not_judged() {
-    let dir = Fixture::new("redirect-resolves-flag")
+    let dir = crate::common::Held::named("redirect-resolves-flag")
         .config(&config_with("run `batten config show --json` instead"))
         .build();
     let output = run(&dir, &["config", "show"]);
@@ -271,7 +271,7 @@ fn a_flag_is_not_judged() {
 #[test]
 fn an_invocation_is_a_code_span_and_bare_prose_is_not_one() {
     // No code span at all: nothing is claimed, however the sentence reads.
-    let prose = Fixture::new("redirect-resolves-prose")
+    let prose = crate::common::Held::named("redirect-resolves-prose")
         .config(&config_with(
             "this is refused before batten writes anything",
         ))
@@ -283,7 +283,7 @@ fn an_invocation_is_a_code_span_and_bare_prose_is_not_one() {
     // And the under-deny stated outright: the same undeclared verb that IS
     // refused inside a span is not refused outside one. Recorded so a later
     // reader tightening this knows exactly which case they are changing.
-    let bare = Fixture::new("redirect-resolves-bare")
+    let bare = crate::common::Held::named("redirect-resolves-bare")
         .config(&config_with("run batten show config instead"))
         .build();
     assert!(
@@ -301,7 +301,7 @@ fn an_invocation_is_a_code_span_and_bare_prose_is_not_one() {
 /// if the predicate were tightened past what an author actually writes.
 #[test]
 fn the_committed_table_loads() {
-    let root = crate::common::at_root(".");
+    let root = crate::common::committed_repo().to_path_buf();
     let output = run(&root, &["config", "show"]);
     assert!(
         output.status.success(),

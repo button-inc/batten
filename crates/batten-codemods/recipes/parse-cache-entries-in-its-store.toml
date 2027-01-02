@@ -1,0 +1,14 @@
+requires = "^1.3"
+summary = "The config parse cache reads and files its entries through the store its value owns (AU31): every `crate::cache::read`/`write` in the loader goes through `read_entry`/`write_entry`, which take `cache: &ParseCache`, as do `read_cached_parse` and `write_cached_parse`"
+edition = "2024"
+roots = ["crates/batten/src/config.rs"]
+steps = [
+  { primitive = "redirect-calls", from = ["crate::cache::read"], to = "read_entry" },
+  { primitive = "redirect-calls", from = ["crate::cache::write"], to = "write_entry" },
+  { primitive = "add-leading-argument", functions = [
+    "read_entry",
+    "write_entry",
+    "read_cached_parse",
+    "write_cached_parse",
+  ], param = "cache: &ParseCache", arg = "cache", test_arg = "&ParseCache::off()" },
+]

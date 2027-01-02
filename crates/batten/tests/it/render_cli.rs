@@ -84,8 +84,8 @@ fn the_render_is_the_writer_verb_at_the_same_path() {
 #[test]
 fn the_default_reference_path_is_git_ignored() {
     let path = format!("reference/{}", task_env("BATTEN_CLI_REFERENCE"));
-    let out = common::git_command(&at_root("."), &["check-ignore", "-q", &path])
-        .output()
-        .expect("git check-ignore");
-    assert!(out.status.success(), "{path} is not git-ignored");
+    assert!(
+        common::git_try(&at_root("."), &["check-ignore", "-q", &path]).is_ok(),
+        "{path} is not git-ignored"
+    );
 }

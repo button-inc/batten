@@ -76,6 +76,10 @@ permissions: {}
 # The `action` job installs through mise-action for its cargo-dist leg, and an
 # install outside the lockfile's tool set must fail rather than fetch.
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
   MISE_LOCKFILE: "true"

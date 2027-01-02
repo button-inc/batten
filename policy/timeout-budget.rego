@@ -412,8 +412,8 @@ test_a_jobs_block_with_no_job_keys_is_could_not_look if {
 	v.verdict == "job list empty"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/timeout_budget.rs
-#MUTANT budgetless-timeout-passes|s@^\tnot job_has_timeout(k)$@\tfalse@|a_job_with_no_timeout_is_refused
-#MUTANT calling-job-exempts-its-siblings|s@^\towning_job(k.path, i).line == k.line$@\ttrue@|a_sibling_of_a_calling_job_is_still_judged
-#MUTANT unbudgeted-timeout-passes|s@^\trow.comment == ""$@\tfalse@|a_timeout_with_no_budget_comment_is_refused
-#MUTANT arithmetic-unchecked|s@^\trow.declared != expected_minutes(to_number(groups(row)\[1\]), budget_multiplier)$@\tfalse@|arithmetic_that_disagrees_with_its_own_p95_is_refused
+#MUTANT-SUITE policy:policy/timeout-budget.rego
+#MUTANT budgetless-timeout-passes|s@^\tnot job_has_timeout(k)$@\tfalse@|test_a_job_with_no_timeout_is_refused
+#MUTANT calling-job-exempts-its-siblings|s@^\towning_job(k.path, i).line == k.line$@\ttrue@|test_a_sibling_of_a_calling_job_is_still_judged
+#MUTANT unbudgeted-timeout-passes|s@^\trow.comment == ""$@\tfalse@|test_a_timeout_with_no_budget_comment_is_refused
+#MUTANT arithmetic-unchecked|s@^\trow.declared != expected_minutes(to_number(groups(row)\[1\]), budget_multiplier)$@\tfalse@|test_arithmetic_that_disagrees_with_its_own_p95_is_refused

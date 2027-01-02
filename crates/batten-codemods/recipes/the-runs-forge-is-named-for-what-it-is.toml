@@ -1,0 +1,14 @@
+requires = "^1.22"
+summary = "`rest::Fixture`, the forge one run answers from, live or canned, is `rest::RunForge` (CLOUD-2904 AU23): the token path wherever it is written"
+edition = "2024"
+roots = ["crates/"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "rest::Fixture", to = "rest::RunForge" },
+  { primitive = "rewrite-token-paths", from = "batten::rest::Fixture", to = "batten::rest::RunForge" },
+  { primitive = "rewrite-token-paths", from = "crate::rest::Fixture", to = "crate::rest::RunForge" },
+  { primitive = "rewrite-token-paths", from = "super::rest::Fixture", to = "super::rest::RunForge" },
+  { primitive = "rewrite-token-paths", from = "batten_base::rest::Fixture", to = "batten_base::rest::RunForge" },
+]
+fixtures = [
+  { before = "fn f(a: &rest::Fixture, b: crate::rest::Fixture) { let n = \"rest::Fixture\"; let v = vec![batten::rest::Fixture::live(), other::Fixture::new()]; }\n", after = "fn f(a: &rest::RunForge, b: crate::rest::RunForge) { let n = \"rest::Fixture\"; let v = vec![batten::rest::RunForge::live(), other::Fixture::new()]; }\n" },
+]

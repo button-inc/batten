@@ -1,0 +1,41 @@
+requires = "^1.28"
+summary = "A verb that reads the working tree's files or HEAD roots at its own worktree, never the shared repository's (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/lib.rs", "crates/batten/src/record.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "git::repo_root",
+  ], to = "git::worktree_root", within = [
+    "run_bench",
+    "run_ci_slow_needed",
+    "run_ci_slow_needed_at",
+    "run_ci_suites",
+    "run_codemod",
+    "run_release",
+    "run_suites",
+    "run_validate",
+    "store_tool",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+fn run_validate(root: &Path) -> Result<()> {
+    let root = git::repo_root(root)?;
+    Ok(())
+}
+
+fn board_root(root: &Path) -> PathBuf {
+    git::repo_root(root).unwrap_or_else(|_| root.to_path_buf())
+}
+'''
+after = '''
+fn run_validate(root: &Path) -> Result<()> {
+    let root = git::worktree_root(root)?;
+    Ok(())
+}
+
+fn board_root(root: &Path) -> PathBuf {
+    git::repo_root(root).unwrap_or_else(|_| root.to_path_buf())
+}
+'''

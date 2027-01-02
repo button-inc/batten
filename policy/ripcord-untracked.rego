@@ -19,9 +19,9 @@
 # sentinel is ignored by name, so a walk would never see the one file this exists
 # to find.
 #
-#MUTANT ripcord-admitted|s@^\tcount(sentinel.entries) > 0$@\tfalse@|a_force_added_sentinel_is_refused
+#MUTANT ripcord-admitted|s@^\tcount(sentinel.entries) > 0$@\tfalse@|test_a_force_added_sentinel_is_refused
 #
-#MUTANT-SUITE crates/batten/tests/it/tracked_absent.rs
+#MUTANT-SUITE policy:policy/ripcord-untracked.rego
 
 # METADATA
 # description: |
@@ -42,7 +42,7 @@ rules contains "path ship refused"
 spec := ".batten-ripcord"
 
 sentinel := fact if {
-	fact := input.tree["git-index"][spec]
+	fact = input.tree["git-index"][spec]
 	is_object(fact)
 }
 

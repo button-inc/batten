@@ -105,7 +105,7 @@ fn fixture(name: &str, workflow: &str, body: &str) -> PathBuf {
     // No global or system config: a contributor's own git settings must not be
     // able to change a verdict here (CLOUD-282). `common::git_in` already fences
     // discovery; `init` is what makes the walk a repository walk.
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     root
 }
 
@@ -296,7 +296,8 @@ fn dropping_the_resolve_class_refuses_the_load_rather_than_reporting_one_class()
          contents: write\n    steps:\n      - run: gh api repos/$REPO/pulls?state=open\n",
     );
     let config = root.join("batten.toml");
-    let text = fs::read_to_string(&config).expect("the fixture authority is readable");
+    let text =
+        batten::fsio::stream::source_text(&config).expect("the fixture authority is readable");
     let without = text
         .split("[[verdict]]\n")
         .filter(|block| !block.starts_with("id = \"lane resolve missing\""))

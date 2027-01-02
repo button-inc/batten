@@ -1,0 +1,36 @@
+requires = "^1.9"
+summary = "Three declared-sweep functions took the run's suite past clippy's limit of seven arguments (AU24): each pairs the suite with the run's parse cache"
+edition = "2024"
+roots = ["crates/batten/src/mutate.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "run_declared_sweep",
+    "build_if_owed",
+    "sweep_shard",
+  ], pair = [
+    "run_suite",
+    "cache",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn sweep_shard(run_suite: &RunSuite, cache: &ParseCache, root: &Path) -> Sweep {
+    let note = "sweep_shard(run_suite, cache, root)"; // a decoy in a string
+    let _ = gate.sweep_shard(run_suite, cache);
+    Sweep
+}
+fn run(run_suite: &RunSuite, cache: &ParseCache, root: &Path) {
+    let _ = sweep_shard(&RunSuite::real(), &ParseCache::off(), root);
+}
+"""
+after = """
+fn sweep_shard((run_suite, cache): (&RunSuite, &ParseCache), root: &Path) -> Sweep {
+    let note = "sweep_shard(run_suite, cache, root)"; // a decoy in a string
+    let _ = gate.sweep_shard(run_suite, cache);
+    Sweep
+}
+fn run(run_suite: &RunSuite, cache: &ParseCache, root: &Path) {
+    let _ = sweep_shard((&RunSuite::real(), &ParseCache::off()), root);
+}
+"""

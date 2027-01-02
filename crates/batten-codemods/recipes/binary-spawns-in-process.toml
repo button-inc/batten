@@ -1,0 +1,51 @@
+requires = "^1.2"
+summary = "a spawned `batten()` whose chain only sets its directory and arguments runs in process as `common::run_in_output` (CLOUD-2904, the testing trophy)"
+edition = "2024"
+# The process boundary IS the subject in these files: argv, exit codes and
+# framing (`cli.rs`, the boundary file by `rules/rust.md`), and what a spawned
+# child sees (`harness_isolation.rs`, `scratch_hygiene.rs`).
+skip = [
+  "common/mod.rs",
+  "binary_spawn_ratchet.rs",
+  "cli.rs",
+  "harness_isolation.rs",
+  "scratch_hygiene.rs",
+]
+roots = ["crates/batten/tests/"]
+steps = [
+  { primitive = "collapse-chain", root = "batten", methods = [
+    "current_dir",
+    "args",
+  ], terminal = "streamed_output", to = "crate::common::run_in_output($current_dir, $args)" },
+  { primitive = "collapse-chain", root = "batten", methods = [
+    "current_dir",
+    "arg",
+  ], terminal = "streamed_output", to = "crate::common::run_in_output($current_dir, [$arg])" },
+  { primitive = "collapse-chain", root = "batten", methods = [
+    "current_dir",
+    "args",
+  ], terminal = "output", to = "crate::common::run_in_output($current_dir, $args)" },
+]
+# The real chain collapses; one setting the environment, and one from another
+# root, are left for their own seam. The second fixture is the rewrite run
+# again, which changes nothing.
+fixtures = [
+  { before = '''
+fn f(d: &Path) {
+    let a = common::batten().current_dir(d).args(["check"]).streamed_output();
+    let b = batten().current_dir(d).env("K", "v").args(["y"]).streamed_output();
+    let g = other().current_dir(d).args(["y"]).streamed_output();
+}
+''', after = '''
+fn f(d: &Path) {
+    let a = crate::common::run_in_output(d, ["check"]);
+    let b = batten().current_dir(d).env("K", "v").args(["y"]).streamed_output();
+    let g = other().current_dir(d).args(["y"]).streamed_output();
+}
+''' },
+  { before = '''
+fn f(d: &Path) { let a = crate::common::run_in_output(d, ["check"]); }
+''', after = '''
+fn f(d: &Path) { let a = crate::common::run_in_output(d, ["check"]); }
+''' },
+]

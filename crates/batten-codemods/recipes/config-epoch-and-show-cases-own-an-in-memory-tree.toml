@@ -1,0 +1,52 @@
+requires = "^1.24"
+summary = "Config epoch's and config show's file cases own an in-memory tree (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/config_epoch.rs", "crates/batten/tests/it/config_show.rs"]
+steps = [
+  { primitive = "redirect-calls", from = ["repo"], to = "tree", within = [
+    "the_epoch_is_stable_across_runs_on_an_unchanged_tree",
+    "editing_any_tracked_file_changes_the_epoch",
+    "editing_the_config_itself_changes_the_epoch",
+    "an_untracked_file_does_not_move_the_epoch",
+    "authoring_order_does_not_reach_the_value",
+    "tracking_one_more_file_changes_the_epoch_even_when_it_is_empty",
+    "a_missing_tracked_path_is_refused_by_name_rather_than_forging_a_stable_epoch",
+    "a_tracked_directory_is_a_failure_not_a_skip",
+    "an_absolute_tracked_path_is_a_usage_error",
+    "doctor_json_carries_the_same_epoch_the_verb_prints",
+  ] },
+  { primitive = "redirect-calls", from = ["Fixture::new"], to = "Held::named", within = [
+    "every_key_in_the_document_carries_a_value_and_a_source",
+    "a_config_that_sets_every_key_surfaces_every_key",
+    "each_layer_is_named_by_its_token_when_it_wins",
+    "every_key_carries_its_contributors_ending_in_the_layer_that_won",
+    "a_contested_key_names_the_committed_layer_beside_the_override",
+    "both_forms_are_byte_stable_across_runs",
+    "the_unflagged_form_is_pointer_lines_and_never_a_rule_body",
+    "config_show_reaches_a_policy_verdict_only_for_an_authority_violation",
+  ] },
+]
+
+[[fixtures]]
+before = '''
+#[test]
+fn both_forms_are_byte_stable_across_runs() {
+    let dir = Fixture::new("config-show-stable").config(EVERY_KEY).build();
+    let said = "Fixture::new(name)";
+}
+#[test]
+fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
+    let dir = repo("epoch-config-from", "version = 1", &[]);
+}
+'''
+after = '''
+#[test]
+fn both_forms_are_byte_stable_across_runs() {
+    let dir = Held::named("config-show-stable").config(EVERY_KEY).build();
+    let said = "Fixture::new(name)";
+}
+#[test]
+fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
+    let dir = repo("epoch-config-from", "version = 1", &[]);
+}
+'''

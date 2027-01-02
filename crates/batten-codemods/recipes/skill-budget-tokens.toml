@@ -1,0 +1,27 @@
+requires = "^1.2"
+summary = "the skill budget is counted in o200k tokens, the counter the spill uses, never in lines: Markdown prose is judged by what arrives in context (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/tests/it/skill_contract.rs"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "MAX_LINES", to = "MAX_TOKENS" },
+  { primitive = "rewrite-token-paths", from = "line_count", to = "token_count" },
+]
+fixtures = [
+  { before = """
+// MAX_LINES and line_count are named in a comment
+fn f() {
+    let s = "MAX_LINES line_count";
+    let n = line_count(&t);
+    assert!(g(&r, MAX_LINES).is_empty(), "{}", MAX_LINES + 1);
+    let m = other::line_count_of(&t);
+}
+""", after = """
+// MAX_LINES and line_count are named in a comment
+fn f() {
+    let s = "MAX_LINES line_count";
+    let n = token_count(&t);
+    assert!(g(&r, MAX_TOKENS).is_empty(), "{}", MAX_TOKENS + 1);
+    let m = other::line_count_of(&t);
+}
+""" },
+]

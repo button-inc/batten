@@ -1,0 +1,34 @@
+requires = "^1.16"
+summary = "`forge query` and `sbom` hand the named records the stores of the run's parse cache (AU31); `run` names other verbs' entries, so only these two files'"
+edition = "2024"
+roots = [
+  "crates/batten/src/forge_query.rs",
+  "crates/batten/src/sbom.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "crate::record::load_named",
+    "crate::record::store_named",
+    "crate::record::clear_named",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "run",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn run((cache, root): (&ParseCache, &Path)) -> Result<ExitCode> {
+    let note = "crate::record::store_named(stores, f, r, n, b)"; // a decoy in a string
+    crate::record::clear_named(stores, cache.files(), root, "sbom")?;
+    Ok(ExitCode::Ok)
+}
+"""
+after = """
+pub fn run((cache, root): (&ParseCache, &Path)) -> Result<ExitCode> {
+    let note = "crate::record::store_named(stores, f, r, n, b)"; // a decoy in a string
+    crate::record::clear_named(cache.stores(), cache.files(), root, "sbom")?;
+    Ok(ExitCode::Ok)
+}
+"""

@@ -58,7 +58,6 @@
 
 use crate::common;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -79,7 +78,7 @@ impl Board {
         common::init_repo(&board.repo);
         board.git(&["checkout", "-q", "-b", "work"]);
         std::fs::copy(
-            common::at_root("batten.toml"),
+            common::committed_config_file("in_progress_drain"),
             board.repo.join("batten.toml"),
         )
         .expect("config");
@@ -112,7 +111,7 @@ impl Board {
     /// Answer one forge endpoint with a JSON body, through `rest`'s seam.
     fn forge(&self, needle: &str, file: &str, body: &str) {
         let forge = self.root.join("forge");
-        let routes = std::fs::read_to_string(forge.join("routes")).unwrap_or_default();
+        let routes = batten::fsio::stream::source_text(forge.join("routes")).unwrap_or_default();
         std::fs::write(forge.join("routes"), format!("{routes}{needle}\t{file}\n"))
             .expect("routes");
         std::fs::write(forge.join(file), format!("HTTP/2 200\n\n{body}")).expect("a response");
@@ -140,13 +139,7 @@ impl Board {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn the drain");
-        let _ = child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(stdin.as_bytes());
-        let out = child.wait_with_output().expect("run the drain");
+        let out = command.output_with_stdin(stdin).expect("run the drain");
         (
             out.status.code(),
             format!(
@@ -572,7 +565,7 @@ fn a_gather_whose_merged_pull_requests_cannot_be_read_is_could_not_look() {
 #[test]
 fn the_gather_reads_the_declared_trunk_not_origin_main() {
     let b = Board::new("declared-trunk");
-    let config = std::fs::read_to_string(b.repo.join("batten.toml")).expect("config");
+    let config = batten::fsio::stream::source_text(b.repo.join("batten.toml")).expect("config");
     let declared = "must_land_on = \"origin/main\"";
     assert!(config.contains(declared), "the fixture's trunk line moved");
     std::fs::write(

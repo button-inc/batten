@@ -1,0 +1,46 @@
+requires = "^1.24"
+summary = "A receipt suite's helper finds a store under the environment its case runs verbs in (CLOUD-2904 AU30): `case_env()`, the sealed value the in-process door carries"
+edition = "2024"
+roots = [
+  "crates/batten/tests/it/receipt_conformance.rs",
+  "crates/batten/tests/it/receipt_publish.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "batten::record::units_path",
+    "batten::receipt_stores",
+  ], from = [
+    "env",
+  ], to = "&crate::common::case_env()", within = [
+    "lap_stopped_by",
+    "seed_store",
+    "in_process_lap",
+    "node_step",
+    "stopped_by",
+    "stores",
+    "store_answers",
+    "change_published_over",
+    "fresh_lap_over",
+    "published_unanswered",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn seed_store(dir: &Path) {
+    let target = batten::record::units_path(env, dir).unwrap(); // units_path(env, dir)
+    other::units_path(env, dir);
+}
+fn handed(env: &HostEnv, dir: &Path) {
+    batten::record::units_path(env, dir).unwrap();
+}
+"""
+after = """
+fn seed_store(dir: &Path) {
+    let target = batten::record::units_path(&crate::common::case_env(), dir).unwrap(); // units_path(env, dir)
+    other::units_path(env, dir);
+}
+fn handed(env: &HostEnv, dir: &Path) {
+    batten::record::units_path(env, dir).unwrap();
+}
+"""

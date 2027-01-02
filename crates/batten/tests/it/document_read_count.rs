@@ -1,9 +1,8 @@
 //! CLOUD-850 §2(b): N rows declaring one path read and parse it **once**.
 //!
-//! **Its own test binary, for the same reason `policy_input_narrowing.rs` is
-//! one**: `rules::documents_acquired` is a process-global counter, so a sibling
-//! case acquiring a document in the same process would race the delta below
-//! under a harness that threads rather than forks.
+//! **The count lives on the run** (`RuleCensus::documents_acquired`, reached
+//! through the case's own `ParseCache`), so a sibling case acquiring a document
+//! in the same process never moves it.
 //!
 //! **A counter rather than a clock**, per `rules/rust.md`: a single
 //! small read is well inside the noise of a process start, so a timing
@@ -17,12 +16,9 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common;
+use crate::common::{Held, held};
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
 
 /// A bundle that decides over a declared document, so a row actually evaluates.
 const READS_A_KEY: &str = r#"
@@ -51,9 +47,9 @@ violation contains {"rule": "no-stray-key", "verdict": "stray key probe"} if {
 /// Leaked, and stated: [`batten::policy::Vocabulary`] borrows, and the
 /// alternative is naming a `Vec` at every load site. A test binary is a
 /// short-lived process and the table is tens of entries.
-fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
-    let table: &'static [batten::verdict::DeclaredVerdict] =
-        Box::leak(common::verdicts_in(root).into_boxed_slice());
+fn fixtures(root: &Held) -> batten::policy::Vocabulary<'static> {
+    let table: &'static [batten::config_model::DeclaredVerdict] =
+        Box::leak(held::verdicts_in(root).into_boxed_slice());
     batten::policy::Vocabulary {
         patterns: &[],
         verdicts: table,
@@ -66,7 +62,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn row(id: &str, documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -78,29 +74,29 @@ fn row(id: &str, documents: &[&str]) -> Rule {
 }
 
 /// Write one bundle folder per row, each holding the same predicate.
-fn write_bundles(root: &Path, ids: &[&str]) {
+fn write_bundles(root: &Held, ids: &[&str]) {
     for id in ids {
         let dir = root.join(format!("policy-{id}"));
-        fs::create_dir_all(&dir).expect("bundle folder");
+        held::create_dir_all(&dir).expect("bundle folder");
         // A distinct PACKAGE and a distinct predicate id per bundle: `load`
         // refuses both a shared source and a shared id, because a finding names
         // one predicate and there is no precedence to resolve.
         let module = READS_A_KEY
             .replace("package batten", &format!("package batten.b{id}"))
             .replace("no-stray-key", &format!("no-stray-key-{id}"));
-        fs::write(dir.join("gate.rego"), module).expect("module");
+        held::write(dir.join("gate.rego"), module).expect("module");
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-reads-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("policy")).expect("scratch");
+fn scratch(name: &str) -> Held {
+    let dir = Held::named(name);
+    held::create_dir_all(dir.join("policy")).expect("scratch");
     dir
 }
 
 #[test]
 fn rows_declaring_one_path_read_it_once() {
+    let cache = batten::run_cache::ParseCache::off();
     // THE DEFECT THIS ASSERTS AWAY. `run`'s `for rule in rules` wrapped
     // `tree_document`'s `for path in documents` with no dedup and no cache, so
     // two rows declaring one path read and parsed it twice — 79 rules x N
@@ -110,11 +106,14 @@ fn rows_declaring_one_path_read_it_once() {
     // Fails by: removing the cache lookup in `acquire_declared`, which makes
     // this delta 3 rather than 1.
     let root = scratch("shared");
-    fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    held::write(root.join("config.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["first", "second", "third"]);
 
-    let before = rules::documents_acquired();
-    let scan = rules::run_static(
+    let before = cache
+        .memo::<batten::rules::RuleCensus>()
+        .documents_acquired();
+    let scan = held::run_static_as(
+        &cache,
         &[
             row("first", &["config.toml"]),
             row("second", &["config.toml"]),
@@ -125,7 +124,10 @@ fn rows_declaring_one_path_read_it_once() {
         &root,
     )
     .expect("the read surface runs the rows");
-    let delta = rules::documents_acquired() - before;
+    let delta = cache
+        .memo::<batten::rules::RuleCensus>()
+        .documents_acquired()
+        - before;
 
     assert_eq!(
         delta, 1,
@@ -141,22 +143,26 @@ fn rows_declaring_one_path_read_it_once() {
 
     // ANTI-VACUITY, in the same function: a counter that never moves would make
     // the assertion above pass however the cache behaved.
-    let before = rules::documents_acquired();
-    fs::write(root.join("other.toml"), "stray = true\n").expect("fixture");
+    let before = cache
+        .memo::<batten::rules::RuleCensus>()
+        .documents_acquired();
+    held::write(root.join("other.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["fourth"]);
-    let _ = rules::run_static(
+    let _ = held::run_static_as(
+        &cache,
         &[row("fourth", &["other.toml"])],
         &[],
         fixtures(&root),
         &root,
     );
     assert!(
-        rules::documents_acquired() > before,
+        cache
+            .memo::<batten::rules::RuleCensus>()
+            .documents_acquired()
+            > before,
         "the counter moves for a path not already cached, so the delta above \
          asserts something"
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 /// CLOUD-935's independent variable, pinned before anything times it.
@@ -198,6 +204,7 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
     // Small enough to stay a unit test, large enough that an off-by-one is
     // unambiguous rather than arguable.
     const N: usize = 8;
+    let cache = batten::run_cache::ParseCache::off();
 
     let root = scratch("scaling");
     let paths: Vec<String> = (0..N).map(|i| format!("config{i}.toml")).collect();
@@ -208,14 +215,25 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
         // document is still READ — acquisition happens at the boundary from the
         // row's declaration, before any predicate looks at it, which is the
         // property being measured.
-        fs::write(root.join(path), "quiet = true\n").expect("fixture document");
+        held::write(root.join(path), "quiet = true\n").expect("fixture document");
     }
     write_bundles(&root, &["sweep"]);
 
-    let before = rules::documents_acquired();
-    let scan = rules::run_static(&[row("sweep", &path_refs)], &[], fixtures(&root), &root)
-        .expect("the read surface runs the row");
-    let delta = rules::documents_acquired() - before;
+    let before = cache
+        .memo::<batten::rules::RuleCensus>()
+        .documents_acquired();
+    let scan = held::run_static_as(
+        &cache,
+        &[row("sweep", &path_refs)],
+        &[],
+        fixtures(&root),
+        &root,
+    )
+    .expect("the read surface runs the row");
+    let delta = cache
+        .memo::<batten::rules::RuleCensus>()
+        .documents_acquired()
+        - before;
 
     assert_eq!(
         delta, N,
@@ -228,8 +246,6 @@ fn one_row_declaring_n_paths_acquires_n_documents() {
          about rendering findings: {:?}",
         scan.findings
     );
-
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -240,10 +256,10 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
     // glob machinery every other kind uses, and it is the kind the retirement
     // migrates onto.
     let root = scratch("glob");
-    fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
+    held::write(root.join("config.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["globbed"]);
 
-    let globbed: Rule = serde_json::from_value(serde_json::json!({
+    let globbed: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "globbed",
         "kind": "policy",
         "scope": "tree",
@@ -253,8 +269,14 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
     }))
     .expect("a row declaring a selector");
 
-    let scan =
-        rules::run_static(&[globbed], &[], fixtures(&root), &root).expect("the selector resolves");
+    let scan = held::run_static_as(
+        &batten::run_cache::ParseCache::off(),
+        &[globbed],
+        &[],
+        fixtures(&root),
+        &root,
+    )
+    .expect("the selector resolves");
     assert_eq!(
         scan.findings.len(),
         1,
@@ -262,6 +284,4 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
          decided over it: {:?}",
         scan.findings
     );
-
-    let _ = fs::remove_dir_all(&root);
 }

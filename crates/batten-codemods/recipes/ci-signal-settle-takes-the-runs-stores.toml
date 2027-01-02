@@ -1,0 +1,31 @@
+requires = "^1.16"
+summary = "a CI signal's settle takes where the run keeps its unit stores (AU31); `settle` names other modules' functions and methods too, so only this file's"
+edition = "2024"
+roots = ["crates/batten/src/ci_signal.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "settle",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn settle(files: &dyn Files, root: &Path, sha: &str) {
+    let _ = crate::record::store_named(stores, files, root, sha, b"green");
+}
+fn watch(files: &dyn Files, root: &Path) {
+    let note = "settle(files, root, sha)"; // a decoy in a string
+    settle(files, root, "abc");
+    signal.settle();
+}
+"""
+after = """
+fn settle(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path, sha: &str) {
+    let _ = crate::record::store_named(stores, files, root, sha, b"green");
+}
+fn watch(files: &dyn Files, root: &Path) {
+    let note = "settle(files, root, sha)"; // a decoy in a string
+    settle(stores, files, root, "abc");
+    signal.settle();
+}
+"""

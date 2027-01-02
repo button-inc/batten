@@ -1,0 +1,37 @@
+requires = "^1.20"
+summary = "A checkout's signer posture is read through the repository configuration the environment handed in resolves (CLOUD-2904 AU30): `signer_posture::read` and `repair` take it and hand it to `git::config_value`; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten-core/src/signer_posture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "read",
+    "repair",
+    "git::config_value",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn read(files: &dyn Files, dir: &Path) -> Result<Posture> {
+    let key = crate::git::config_value(dir, "user.signingkey")?;
+    Ok(posture(files, &key))
+}
+
+pub fn repair(files: &dyn Files, dir: &Path) -> Result<Repair> {
+    match read(files, dir)? {
+        _ => Ok(Repair::LeftOn),
+    }
+}
+"""
+after = """
+pub fn read(env: &batten_ambient::host::HostEnv, files: &dyn Files, dir: &Path) -> Result<Posture> {
+    let key = crate::git::config_value(env, dir, "user.signingkey")?;
+    Ok(posture(files, &key))
+}
+
+pub fn repair(env: &batten_ambient::host::HostEnv, files: &dyn Files, dir: &Path) -> Result<Repair> {
+    match read(env, files, dir)? {
+        _ => Ok(Repair::LeftOn),
+    }
+}
+"""

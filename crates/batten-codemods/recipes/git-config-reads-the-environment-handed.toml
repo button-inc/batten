@@ -1,0 +1,71 @@
+requires = "^1.20"
+summary = "A repository's resolved configuration, and the identity git would stamp, are read with the environment handed in (CLOUD-2904 AU30): `open_configured`, `config_value`, `config_facts` and `stamped_identity` take it; the user scope's `HOME`/`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_NOSYSTEM` and the `GIT_<ROLE>_NAME`/`_EMAIL` overrides are asked of it; cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten-core/src/git.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "open_configured",
+    "config_value",
+    "config_facts",
+    "stamped_identity",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::scoped",
+  ], to = "env.answer", within = [
+    "open_configured",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "open_configured",
+    "stamped_identity",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn open_configured(dir: &Path) -> Result<Repository> {
+    let note = "batten_ambient::host::scoped(name)";
+    let home = batten_ambient::host::scoped("HOME");
+    let global = batten_ambient::host::var("GIT_CONFIG_GLOBAL");
+    open(dir)
+}
+
+pub fn config_value(dir: &Path, key: &str) -> Result<Option<String>> {
+    let repo = open_configured(dir)?;
+    Ok(None)
+}
+
+pub fn stamped_identity(dir: &Path, var: &str) -> Result<String> {
+    let repo = open_configured(dir)?;
+    let name = batten_ambient::host::var("GIT_AUTHOR_NAME");
+    Ok(String::new())
+}
+
+fn elsewhere() -> Option<String> {
+    batten_ambient::host::var("HOME")
+}
+"""
+after = """
+fn open_configured(env: &batten_ambient::host::HostEnv, dir: &Path) -> Result<Repository> {
+    let note = "batten_ambient::host::scoped(name)";
+    let home = env.answer("HOME");
+    let global = env.var("GIT_CONFIG_GLOBAL");
+    open(dir)
+}
+
+pub fn config_value(env: &batten_ambient::host::HostEnv, dir: &Path, key: &str) -> Result<Option<String>> {
+    let repo = open_configured(env, dir)?;
+    Ok(None)
+}
+
+pub fn stamped_identity(env: &batten_ambient::host::HostEnv, dir: &Path, var: &str) -> Result<String> {
+    let repo = open_configured(env, dir)?;
+    let name = env.var("GIT_AUTHOR_NAME");
+    Ok(String::new())
+}
+
+fn elsewhere() -> Option<String> {
+    batten_ambient::host::var("HOME")
+}
+"""

@@ -1,0 +1,17 @@
+requires = "^1.22"
+summary = "A repository open is counted by the run that made it, never by the process (CLOUD-2904 AU30): each private open in `git` takes the run's environment, whose armed stop counts the visit"
+edition = "2024"
+roots = ["crates/batten-core/src/git.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "counted",
+    "discover_isolated",
+    "found_isolated",
+    "open_isolated",
+    "open_upwards",
+    "walked_open",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+fixtures = [
+  { before = "fn walked_open(start: &Path) -> Option<R> {\n    counted(open(start)).ok()\n}\n", after = "fn walked_open(env: &batten_ambient::host::HostEnv, start: &Path) -> Option<R> {\n    counted(env, open(start)).ok()\n}\n" },
+]

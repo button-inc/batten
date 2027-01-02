@@ -1,0 +1,95 @@
+requires = "^1.18"
+summary = "a recorder evaluation's lease reading is its own (CLOUD-2904 AU30): the reading one call's columns pair is held by the recorder context built for that call, and `lease::adjudicate` takes it, so no process slot keyed by the root alone hands one run's lease reading to another run over the same root"
+edition = "2024"
+roots = [
+  "crates/batten/src/recorder.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten-core/src/lease.rs",
+]
+steps = [
+  { primitive = "add-struct-field", ty = "Context", after = "now", field = "lease", value = "crate::lease::Paired::default()" },
+  { primitive = "add-leading-argument", functions = [
+    "adjudicate",
+    "crate::lease::adjudicate",
+  ], param = "paired: &Paired", arg = "&context.lease", test_arg = "&paired" },
+  { primitive = "bind-at-entry", within = [
+    "a_recorder_column_grades_the_lease_it_reads",
+  ], statement = "let paired = super::Paired::default();" },
+]
+
+[[fixtures]]
+before = """
+pub fn adjudicate(files: &dyn Files, fixture: &Fixture, asked: Asked, root: &Path, now: i64) -> Option<(i32, String)> {
+    None
+}
+
+fn evaluate(context: &Context<'_>, fixture: &Fixture) -> Option<(i32, String)> {
+    let note = "adjudicate(files, fixture, asked, root, now)"; // a decoy in a string
+    // crate::lease::adjudicate(files) in a comment
+    let ready = crate::ready::adjudicate(context.cache, &payload, context.root);
+    crate::lease::adjudicate(context.cache.files(), fixture, Asked::Status, context.root, context.now)
+}
+
+fn append(result: &Value) {
+    let context = crate::recorder::Context {
+        result,
+        root,
+        now,
+    };
+    let other = Contexts { now };
+    let probe = |result| Context {
+        result,
+        root,
+        now: 0,
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_recorder_column_grades_the_lease_it_reads() {
+        let mine = leased_clone("adjudicate-mine");
+        assert_eq!(adjudicate(&Disk, stand.forge(), Asked::Status, &mine, 0), None);
+        assert_eq!(adjudicate(&Disk, stand.forge(), Asked::Successor, &mine, 0), None);
+    }
+}
+"""
+after = """
+pub fn adjudicate(paired: &Paired, files: &dyn Files, fixture: &Fixture, asked: Asked, root: &Path, now: i64) -> Option<(i32, String)> {
+    None
+}
+
+fn evaluate(context: &Context<'_>, fixture: &Fixture) -> Option<(i32, String)> {
+    let note = "adjudicate(files, fixture, asked, root, now)"; // a decoy in a string
+    // crate::lease::adjudicate(files) in a comment
+    let ready = crate::ready::adjudicate(context.cache, &payload, context.root);
+    crate::lease::adjudicate(&context.lease, context.cache.files(), fixture, Asked::Status, context.root, context.now)
+}
+
+fn append(result: &Value) {
+    let context = crate::recorder::Context {
+        result,
+        root,
+        now,
+        lease: crate::lease::Paired::default(),
+    };
+    let other = Contexts { now };
+    let probe = |result| Context {
+        result,
+        root,
+        now: 0,
+        lease: crate::lease::Paired::default(),
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_recorder_column_grades_the_lease_it_reads() {
+        let paired = super::Paired::default();
+        let mine = leased_clone("adjudicate-mine");
+        assert_eq!(adjudicate(&paired, &Disk, stand.forge(), Asked::Status, &mine, 0), None);
+        assert_eq!(adjudicate(&paired, &Disk, stand.forge(), Asked::Successor, &mine, 0), None);
+    }
+}
+"""

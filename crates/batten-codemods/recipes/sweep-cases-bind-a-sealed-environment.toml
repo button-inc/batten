@@ -1,0 +1,62 @@
+requires = "^1.21"
+summary = "A sweep case that hands the sealed environment many times binds it once as `host_env` (CLOUD-2904 AU30), so each call keeps its line and the case its length"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "resource_digest",
+    "tree_rust_files",
+    "stable_resources",
+    "snapshot_as_listed",
+    "copy_tree",
+    "seal_tested",
+    "seal_leftovers",
+    "seal_while_running",
+    "Sources::new",
+    "Sources::collecting",
+    "cover::source_digest",
+    "super::cover::source_digest",
+    "super::super::cover::source_digest",
+    "cover::pristine",
+    "super::cover::pristine",
+    "super::super::cover::pristine",
+    "crate::git::changed_paths",
+    "git::changed_paths",
+  ], from = [
+    "&batten_ambient::host::HostEnv::default().sealed()",
+  ], to = "host_env", within = [
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "an_unprobed_package_or_the_lockfile_moves_every_case_key",
+    "a_recorded_outcome_per_case_decides_or_narrows_a_mutant",
+    "stored_kills_are_reused_and_progress_is_counted_by_hundreds",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_stopped_runs_records_are_sealed_as_its_own_seal_would_and_carry",
+    "an_unprobed_package_or_the_lockfile_moves_every_case_key",
+    "a_recorded_outcome_per_case_decides_or_narrows_a_mutant",
+    "stored_kills_are_reused_and_progress_is_counted_by_hundreds",
+  ], statement = "let host_env = &batten_ambient::host::HostEnv::default().sealed();" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_recorded_outcome_per_case_decides_or_narrows_a_mutant() {
+    let note = "Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root)";
+    let index = dependency_index(&Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root), &format);
+    assert!(index.is_ok());
+}
+"""
+after = """
+#[test]
+fn a_recorded_outcome_per_case_decides_or_narrows_a_mutant() {
+    let host_env = &batten_ambient::host::HostEnv::default().sealed();
+    let note = "Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root)";
+    let index = dependency_index(&Sources::new(host_env, &root), &format);
+    assert!(index.is_ok());
+}
+"""

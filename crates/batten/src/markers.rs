@@ -26,7 +26,7 @@
 //!   [`crate::identity::count_occurrences`]: [`counts`] is a multiset, so a
 //!   file that suppresses the same rule twice reads as two occurrences of one
 //!   marker rather than two unrelated findings.
-//! * **The tree walk is [`crate::rules::tree_files`]**, not a second walker.
+//! * **The tree walk is [`crate::git::tree_files`]**, not a second walker.
 //!   Two answers to "what does Batten look at" is the divergence this module
 //!   would otherwise introduce.
 //!
@@ -34,74 +34,13 @@
 //! identical tree bytes it returns the identical, sorted hit list.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::path::Path;
 
 use anyhow::Result;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::error::UsageError;
-use crate::rules;
-
-/// One suppression marker declared in `batten.toml`.
-///
-/// The two fields are deliberately separate axes: `id` is the stable name a
-/// count is reported under and may not change when the spelling does, while
-/// `token` is the literal text scanned for. Collapsing them would make every
-/// re-spelling of a marker look like a brand-new one whose count starts at
-/// zero — the ratchet defeated by a rename.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Marker {
-    /// The stable identifier counts are reported under.
-    pub id: String,
-    /// The literal text that marks a suppression. Matched as a substring, not a
-    /// pattern: a marker is a fixed shape an author types, and admitting a
-    /// regex here would make the count a function of an expression rather than
-    /// of the tree.
-    pub token: String,
-    /// Which files this marker is looked for in, as a `/`-separated glob. Omit
-    /// to scan the whole tree.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glob: Option<String>,
-}
-
-impl Marker {
-    /// Reject a marker that cannot honestly be counted.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`UsageError`] (→ exit `1`) for an empty `id`, an empty
-    /// `token` — which would match every line of every file — or an empty
-    /// `glob`, which reads as "everywhere" but selects nothing.
-    fn validate(&self) -> Result<()> {
-        if self.id.is_empty() {
-            return Err(UsageError::raise("marker: `id` must not be empty"));
-        }
-        if self.token.is_empty() {
-            return Err(UsageError::raise(format!(
-                "marker {}: `token` must not be empty; an empty token matches every line",
-                self.id
-            )));
-        }
-        if self.glob.as_deref() == Some("") {
-            return Err(UsageError::raise(format!(
-                "marker {}: `glob` must not be empty; omit the key to scan the whole tree",
-                self.id
-            )));
-        }
-        Ok(())
-    }
-
-    /// Whether this marker looks at `path`.
-    fn selects(&self, path: &str) -> bool {
-        self.glob
-            .as_ref()
-            .is_none_or(|glob| rules::glob_match(glob, path))
-    }
-}
+use crate::config_model::Marker;
 
 /// One occurrence of a marker: the pointer, never the line.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -142,7 +81,7 @@ pub struct Hit {
 /// Returns an internal error (→ exit `3`) when the read failed for any reason
 /// other than the bytes not being UTF-8 — an I/O failure is Batten's own
 /// failure, not bad input, so it may not claim `1` and never `2`.
-fn scannable(read: io::Result<String>, path: &str) -> Result<Option<String>> {
+fn scannable<T>(read: io::Result<T>, path: &str) -> Result<Option<T>> {
     match read {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == io::ErrorKind::InvalidData => Ok(None),
@@ -153,41 +92,17 @@ fn scannable(read: io::Result<String>, path: &str) -> Result<Option<String>> {
     }
 }
 
-/// Validate a whole table, and refuse a duplicate `id`.
-///
-/// Called at config load ([`crate::config`]), which is the point: before
-/// CLOUD-253 the only caller was [`find`], and `find` had no caller in `src/`,
-/// so every refusal below was a refusal that could not fire. A validator
-/// reachable only from its own tests is prose (non-negotiable rule 2) — the
-/// same defect CLOUD-242 fixed in the verb table, which shipped in the same
-/// commit as this one and was corrected without it.
-///
-/// Two rows under one `id` are refused for the reason the two fields are
-/// separate axes at all: `id` is the name a count is reported under, so a
-/// duplicate makes a count that answers no question — is it one marker
-/// re-spelled, or two the author wanted counted apart?
-///
-/// # Errors
-///
-/// Returns a [`UsageError`] (→ exit `1`) for a malformed or duplicated entry.
-pub fn validate(table: &[Marker]) -> Result<()> {
-    for (index, entry) in table.iter().enumerate() {
-        entry.validate()?;
-        if table[..index].iter().any(|prior| prior.id == entry.id) {
-            return Err(UsageError::raise(format!(
-                "marker {}: declared twice; an id is the name one count is reported under",
-                entry.id
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Find every occurrence of every marker under `root`.
 ///
-/// Hits come back sorted by `(path, line, marker)` — the same pointer tuple
-/// [`crate::rules`] sorts findings by — so identical input yields identical
-/// output whatever order the filesystem enumerated in.
+/// Hits come back sorted by `(path, line, marker)` — the same pointer tuple the
+/// rule engine sorts findings by — so identical input yields identical output
+/// whatever order the filesystem enumerated in.
+///
+/// THE TABLE ARRIVES VALIDATED: `config::parse` refuses a malformed or
+/// duplicated marker at load (`config_check::markers::validate`, CLOUD-253),
+/// which is the one place it is checked. Checking it again here reached the
+/// whole config-check module for a refusal no loaded table can reach
+/// (CLOUD-2789).
 ///
 /// A file whose bytes are not UTF-8 is skipped rather than refused: a
 /// repository legitimately contains binaries, and a marker is by definition
@@ -195,20 +110,26 @@ pub fn validate(table: &[Marker]) -> Result<()> {
 /// propagates, because silently counting zero markers in a file nobody could
 /// open is the false-clean answer this module must not give.
 ///
+/// Each file's bytes are read through `files`, the run's filesystem; the walk
+/// that lists them is git's.
+///
 /// # Errors
 ///
-/// Returns a [`UsageError`] (→ exit `1`) for a malformed marker, and an
-/// internal error (→ exit `3`) when the tree cannot be walked or a file cannot
-/// be read.
-pub fn find(root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
-    validate(markers)?;
+/// Returns an internal error (→ exit `3`) when the tree cannot be walked or a
+/// file cannot be read.
+pub fn find(
+    env: &batten_ambient::host::HostEnv,
+    files: &dyn crate::fsio::files::Files,
+    root: &Path,
+    markers: &[Marker],
+) -> Result<Vec<Hit>> {
     // Cheap when irrelevant (house-style §4): no markers configured means no
     // tree walk at all.
     if markers.is_empty() {
         return Ok(Vec::new());
     }
     let mut hits = Vec::new();
-    for path in rules::tree_files(root)? {
+    for path in crate::git::tree_files_in(env, files, root)? {
         let selecting: Vec<&Marker> = markers
             .iter()
             .filter(|marker| marker.selects(&path))
@@ -216,19 +137,34 @@ pub fn find(root: &Path, markers: &[Marker]) -> Result<Vec<Hit>> {
         if selecting.is_empty() {
             continue;
         }
-        let Some(text) = scannable(fs::read_to_string(root.join(&path)), &path)? else {
+        // STREAMED (S1), HELD PER FILE: a file found not UTF-8 part way is
+        // skipped whole, as the whole read skipped it, so its hits so far wait
+        // in `found` until the file reads to its end.
+        let opened = files
+            .open(&root.join(&path))
+            .map(crate::fsio::stream::lines_of);
+        let Some(lines) = scannable(opened, &path)? else {
             continue;
         };
-        for (index, line) in text.lines().enumerate() {
+        let mut found = Vec::new();
+        let mut text = true;
+        for (index, line) in lines.enumerate() {
+            let Some(line) = scannable(line, &path)? else {
+                text = false;
+                break;
+            };
             for marker in &selecting {
                 if line.contains(&marker.token) {
-                    hits.push(Hit {
+                    found.push(Hit {
                         path: path.clone(),
                         line: index + 1,
                         marker: marker.id.clone(),
                     });
                 }
             }
+        }
+        if text {
+            hits.extend(found);
         }
     }
     hits.sort();
@@ -257,6 +193,10 @@ pub fn counts(markers: &[Marker], hits: &[Hit]) -> BTreeMap<String, u64> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
+    use crate::error::UsageError;
+    use crate::fsio::files::FilesAt as _;
+    use std::fs;
 
     fn marker(id: &str, token: &str) -> Marker {
         Marker {
@@ -291,22 +231,95 @@ mod tests {
     /// `CARGO_TARGET_TMPDIR` is only set for integration targets, and the pid
     /// keys the path so a concurrent run of this suite cannot collide with it.
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-markers-{}-{name}", std::process::id()));
+        let dir = crate::scratch::scratch(&format!("markers-{name}"));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create scratch dir");
         dir
     }
 
+    /// THE MARKER SCAN WALKS UNDER THE RUN'S CEILING (26 Dec, CLOUD-2904).
+    ///
+    /// Fails by: `find` handing the walk the process slot instead of the
+    /// environment it is handed. A lap tree's listing is its owner's index, so
+    /// an untracked file in the lap is unseen; with the owner fenced off by the
+    /// run's ceiling the lap is walked as a plain directory and the file is
+    /// found.
+    #[test]
+    fn the_marker_scan_walks_under_the_runs_ceiling() {
+        let open = batten_ambient::host::HostEnv::default().sealed();
+        let top = crate::scratch::scratch("markers-ceiling");
+        let lap_tree = || -> anyhow::Result<std::path::PathBuf> {
+            crate::gitwrite::init_on_main(&top)?;
+            fs::write(top.join("seed"), "seed\n")?;
+            crate::gitwrite::commit_paths(&top, &["seed".to_owned()], "seed")?;
+            let head = crate::git::head_commit(&open, &top)?;
+            let common = crate::git::git_dir(&open, &top)?;
+            let lap = top.with_extension("lap");
+            crate::gitwrite::link_detached(&open, &common, &lap, &head, "batten-lap-0")?;
+            let marker = crate::git::Marker {
+                state: "running".to_owned(),
+                commit: head,
+                owner: top.clone(),
+            };
+            crate::durable::replace(
+                common
+                    .join("worktrees/batten-lap-0")
+                    .join(crate::git::MARKER),
+                marker.line(),
+            )?;
+            fs::create_dir_all(lap.join("sub").join("deep"))?;
+            fs::write(lap.join("sub").join("deep").join("untracked.rs"), "A\n")?;
+            Ok(lap)
+        };
+        let Ok(lap) = lap_tree() else {
+            panic!("premise: a lap tree is made");
+        };
+        let fenced = open.clone().set(
+            "GIT_CEILING_DIRECTORIES",
+            lap.join("sub").display().to_string(),
+        );
+        let hits_under = |env: &batten_ambient::host::HostEnv| {
+            find(
+                env,
+                &crate::fsio::disk::Disk,
+                &lap.join("sub").join("deep"),
+                &[marker("m", "A")],
+            )
+            .expect("scan")
+            .len()
+        };
+        assert_eq!(
+            hits_under(&open),
+            0,
+            "the premise: an unfenced run lists the owner's index"
+        );
+        assert_eq!(
+            hits_under(&fenced),
+            1,
+            "the run's own ceiling leaves the lap walked as a directory"
+        );
+    }
+
     #[test]
     fn bytes_that_are_not_utf8_are_skipped_not_refused() {
+        let memory = batten_fsio::memory::Memory::new();
         // The half that must NOT change: a repository legitimately holds
         // binaries, and a marker is text an author typed, so there is nothing to
         // look for and nothing to complain about.
-        let dir = scratch("markers-not-utf8");
-        fs::write(dir.join("binary.bin"), [0xff_u8, 0xfe, 0x00, 0x01]).expect("write binary");
-        fs::write(dir.join("code.rs"), "A\n").expect("write text");
-        let hits = find(&dir, &[marker("m", "A")]).expect("a binary file is not an error");
+        let dir = memory.scratch("markers-not-utf8");
+        memory
+            .write_at(dir.join("binary.bin"), [0xff_u8, 0xfe, 0x00, 0x01])
+            .expect("write binary");
+        memory
+            .write_at(dir.join("code.rs"), "A\n")
+            .expect("write text");
+        let hits = find(
+            &batten_ambient::host::HostEnv::default(),
+            &memory,
+            &dir,
+            &[marker("m", "A")],
+        )
+        .expect("a binary file is not an error");
         assert_eq!(
             hits.len(),
             1,
@@ -316,10 +329,34 @@ mod tests {
     }
 
     #[test]
+    fn each_file_is_read_through_the_run_s_filesystem() {
+        // The walk lists `code.rs` from the tree; its bytes come from the run's
+        // filesystem. The disk copy holds no marker and the in-memory one does,
+        // so a scan reading the disk behind the run's back finds nothing.
+        use crate::fsio::files::Files as _;
+        let dir = scratch("markers-through-files");
+        fs::write(dir.join("code.rs"), "nothing here\n").expect("write disk copy");
+        let files = crate::fsio::memory::Memory::new();
+        files.create_dir_all(&dir).expect("seed the directory");
+        files
+            .replace(&dir.join("code.rs"), b"A\n")
+            .expect("seed the run's copy");
+        let hits = find(
+            &batten_ambient::host::HostEnv::default(),
+            &files,
+            &dir,
+            &[marker("m", "A")],
+        )
+        .expect("scan");
+        assert_eq!(hits.len(), 1, "the run's copy is the one scanned");
+        assert_eq!((hits[0].path.as_str(), hits[0].line), ("code.rs", 1));
+    }
+
+    #[test]
     fn the_two_read_failures_are_classified_apart() {
         // The decision that was wrong, tested where every branch is reachable.
         // Not UTF-8 is a skip:
-        let skipped = scannable(
+        let skipped = scannable::<String>(
             Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "stream did not contain valid UTF-8",
@@ -335,7 +372,7 @@ mod tests {
             io::ErrorKind::NotFound,
             io::ErrorKind::Other,
         ] {
-            let err = scannable(Err(io::Error::new(kind, "nope")), "locked.rs")
+            let err = scannable::<String>(Err(io::Error::new(kind, "nope")), "locked.rs")
                 .expect_err("an unreadable file is not a zero count");
             assert!(
                 err.downcast_ref::<UsageError>().is_none(),
@@ -391,8 +428,13 @@ mod tests {
         // So BOTH arms assert, and neither returns early (CLOUD-2059): where the
         // bits do not bite, the walk reads the file like any other and reports its
         // marker, so the case still says what the walk does with what it can read.
-        let found = find(&dir, &[marker("m", "A")]);
-        if fs::read_to_string(&unreadable).is_ok() {
+        let found = find(
+            &batten_ambient::host::HostEnv::default(),
+            &crate::fsio::disk::Disk,
+            &dir,
+            &[marker("m", "A")],
+        );
+        if crate::fsio::stream::source_text(&unreadable).is_ok() {
             let hits = found.expect("a file the caller can read walks clean");
             assert_eq!(hits.len(), 1, "its one marker is found: {hits:?}");
         } else {
@@ -458,28 +500,31 @@ mod tests {
     /// so a count reaches files the consumer scoped out and points one line off.
     #[test]
     fn a_glob_scopes_the_scan_and_lines_are_one_based() {
-        let dir = scratch("markers-glob");
-        fs::write(dir.join("in.rs"), "x\ny\nA\n").expect("write scoped");
-        fs::write(dir.join("out.md"), "A\n").expect("write unscoped");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("markers-glob");
+        memory
+            .write_at(dir.join("in.rs"), "x\ny\nA\n")
+            .expect("write scoped");
+        memory
+            .write_at(dir.join("out.md"), "A\n")
+            .expect("write unscoped");
         let scoped = Marker {
             glob: Some("*.rs".to_owned()),
             ..marker("m", "A")
         };
         assert_eq!(
-            find(&dir, &[scoped]).unwrap(),
+            find(
+                &batten_ambient::host::HostEnv::default(),
+                &memory,
+                &dir,
+                &[scoped]
+            )
+            .unwrap(),
             vec![Hit {
                 path: "in.rs".to_owned(),
                 line: 3,
                 marker: "m".to_owned(),
             }]
         );
-    }
-
-    /// Fails by: a duplicated id admitted, or a distinct one refused.
-    #[test]
-    fn a_table_refuses_only_a_duplicated_id() {
-        assert!(validate(&[marker("a", "A"), marker("b", "B")]).is_ok());
-        let err = validate(&[marker("a", "A"), marker("a", "B")]).unwrap_err();
-        assert!(err.downcast_ref::<UsageError>().is_some(), "{err:#}");
     }
 }

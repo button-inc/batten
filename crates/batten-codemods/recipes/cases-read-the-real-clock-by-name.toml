@@ -1,0 +1,67 @@
+requires = "^1.23"
+summary = "A case that measures real time or dates a real file reads `batten_ambient::clock::real`, compiled into debug builds alone, so clippy bans the std spellings everywhere and a production reader fails the release build (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten-core/src/git.rs",
+  "crates/batten-fsio/src/files.rs",
+  "crates/batten/src/collect.rs",
+  "crates/batten/src/config.rs",
+  "crates/batten/src/disk_watch.rs",
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/pinned.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/prune.rs",
+  "crates/batten/tests/it/board_receipts.rs",
+  "crates/batten/tests/it/call_arguments.rs",
+  "crates/batten/tests/it/cli.rs",
+  "crates/batten/tests/it/common/mod.rs",
+  "crates/batten/tests/it/fact_record_keying.rs",
+  "crates/batten/tests/it/forge_read_first.rs",
+  "crates/batten/tests/it/land_lap.rs",
+  "crates/batten/tests/it/minted_facts.rs",
+  "crates/batten/tests/it/override_owner.rs",
+  "crates/batten/tests/it/policy_cache.rs",
+  "crates/batten/tests/it/policy_cache_shared.rs",
+  "crates/batten/tests/it/preapprove.rs",
+  "crates/batten/tests/it/protected_escape.rs",
+  "crates/batten/tests/it/prune_watch.rs",
+  "crates/batten/tests/it/release_due.rs",
+  "crates/batten/tests/it/result_bound.rs",
+  "crates/batten/tests/it/session_start.rs",
+  "crates/batten/tests/it/state_repo_gate.rs",
+  "crates/batten/tests/it/step_receipt.rs",
+  "crates/batten/tests/it/stop_watchdog.rs",
+  "crates/batten/tests/it/todo_promotion.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::time::Instant::now",
+    "Instant::now",
+  ], to = "batten_ambient::clock::real::instant" },
+  { primitive = "redirect-calls", from = [
+    "std::time::SystemTime::now",
+    "SystemTime::now",
+  ], to = "batten_ambient::clock::real::wall" },
+]
+
+[[fixtures]]
+before = """
+fn case() {
+    let note = "Instant::now()";
+    // SystemTime::now() is prose here
+    let at = Other::now();
+    let began = std::time::Instant::now();
+    assert!(age(SystemTime::now()) < 3);
+}
+"""
+after = """
+fn case() {
+    let note = "Instant::now()";
+    // SystemTime::now() is prose here
+    let at = Other::now();
+    let began = batten_ambient::clock::real::instant();
+    assert!(age(batten_ambient::clock::real::wall()) < 3);
+}
+"""

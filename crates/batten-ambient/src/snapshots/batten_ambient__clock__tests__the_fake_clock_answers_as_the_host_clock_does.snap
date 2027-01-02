@@ -1,0 +1,11 @@
+---
+source: crates/batten-ambient/src/clock.rs
+expression: real
+---
+a hold moves the clock by its duration: true
+an event already done wins its bound: true
+a bound shorter than a pause wins over it: true
+a pause moves the clock by its duration: true
+a mark taken before a hold measures it: true
+a deadline as long as the hold has passed: true
+a longer deadline has not passed: true

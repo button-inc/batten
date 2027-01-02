@@ -1,0 +1,249 @@
+requires = "^1.29"
+summary = "A case over a swept source tree keeps the tree and its records in memory, never on the host's disk (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "selection_tree",
+    "selection",
+  ], param = "memory: &std::sync::Arc<batten_fsio::memory::Memory>", arg = "memory", test_arg = "&memory" },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_file",
+    "is_dir",
+  ], to = "memory.", macros = true, within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::scratch::scratch",
+  ], to = "memory.scratch", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::write",
+  ], to = "memory.write_at", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "memory.create_dir_all_at", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "memory.remove_file_at", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "memory.source_text_at", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "respell-expression", from = "Sources::new(&batten_ambient::host::HostEnv::default().sealed(), &root)", to = "Sources::on(&batten_ambient::host::HostEnv::default().sealed(), memory.clone(), &root)", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "respell-expression", from = "Sources::new(&batten_ambient::host::HostEnv::default().sealed(), root)", to = "Sources::on(&batten_ambient::host::HostEnv::default().sealed(), memory.clone(), root)", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "respell-expression", from = "Sources::collecting(&batten_ambient::host::HostEnv::default().sealed(), &root)", to = "Sources::collecting(&batten_ambient::host::HostEnv::default().sealed(), memory.clone(), &root)", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+    "selection_tree",
+    "selection",
+  ] },
+  { primitive = "respell-expression", from = "Sources::new(host_env, &root)", to = "Sources::on(host_env, memory.clone(), &root)", within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&**memory", within = [
+    "selection",
+  ] },
+  { primitive = "respell-expression", from = "&batten_fsio::disk::Disk", to = "&*memory", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "&*memory", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+  ] },
+  { primitive = "respell-expression", from = "&batten_facts::unit_store::OnDisk", to = "cache.stores()", within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+  ] },
+  { primitive = "respell-expression", from = "&OnDisk", to = "cache.stores()", within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+  ] },
+  { primitive = "replace-let-initializer", name = "cache", from = "crate::run_cache::ParseCache::off()", to = "crate::run_cache::ParseCache::off().with_host_env(batten_ambient::host::HostEnv::default().sealed()).with_files(memory.clone()).with_stores(std::sync::Arc::new(batten_facts::unit_store::InMemory::over(memory.clone())))", within = [
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "a_same_named_function_outside_the_binarys_closure_moves_no_case",
+    "a_function_sharing_a_called_name_moves_the_selection_digest",
+    "a_censuss_parts_are_collected_on_its_own_tree",
+    "a_gate_is_known_where_the_sweep_chose_no_feature",
+    "a_feature_gate_or_a_vanished_function_is_unknown",
+    "an_include_and_an_untraced_case_key_on_what_they_cannot_name",
+    "a_record_with_no_selection_digest_is_tried_once",
+    "a_selection_digest_is_taken_once_over_the_tree_a_record_was_made_on",
+    "a_selection_digest_names_who_took_it_and_one_naming_none_is_never_used",
+    "an_all_carry_sweep_leaves_every_record_with_a_selection_digest",
+    "a_gate_in_a_later_file_is_credited_to_its_own_function",
+  ], statement = "let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());" },
+]
+
+[[fixtures]]
+before = """
+fn selection(root: &std::path::Path) -> u8 {
+    index(&batten_fsio::disk::Disk, &Sources::new(&batten_ambient::host::HostEnv::default().sealed(), root))
+}
+
+#[test]
+fn a_function_sharing_a_called_name_moves_the_selection_digest() {
+    selection(&root);
+    std::fs::write(root.join("a"), "std::fs::write(x)").unwrap();
+}
+
+fn another_case() {
+    std::fs::write(root.join("a"), "b").unwrap();
+}
+"""
+after = """
+fn selection(memory: &std::sync::Arc<batten_fsio::memory::Memory>, root: &std::path::Path) -> u8 {
+    index(&**memory, &Sources::on(&batten_ambient::host::HostEnv::default().sealed(), memory.clone(), root))
+}
+
+#[test]
+fn a_function_sharing_a_called_name_moves_the_selection_digest() {
+    let memory = std::sync::Arc::new(batten_fsio::memory::Memory::new());
+    selection(&memory, &root);
+    memory.write_at(root.join("a"), "std::fs::write(x)").unwrap();
+}
+
+fn another_case() {
+    std::fs::write(root.join("a"), "b").unwrap();
+}
+"""

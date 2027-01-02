@@ -1,0 +1,25 @@
+requires = "^1.16"
+summary = "`attestation run` takes where the run keeps its unit stores (AU31); `run` names every verb module's entry, so only this file's"
+edition = "2024"
+roots = ["crates/batten/src/attestation.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "run",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn run(files: &dyn Files, root: &Path) -> Result<ExitCode> {
+    let note = "run(files, root)"; // a decoy in a string
+    crate::record::store_named(stores, files, root, "attestation", b"ok")?;
+    Ok(ExitCode::Ok)
+}
+"""
+after = """
+pub fn run(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Result<ExitCode> {
+    let note = "run(files, root)"; // a decoy in a string
+    crate::record::store_named(stores, files, root, "attestation", b"ok")?;
+    Ok(ExitCode::Ok)
+}
+"""

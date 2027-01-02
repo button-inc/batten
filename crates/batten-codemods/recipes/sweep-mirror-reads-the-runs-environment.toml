@@ -1,0 +1,50 @@
+requires = "^1.22"
+summary = "A sweep's mirror tree is placed under the run's environment: `mirror_state`, `mirror_target` and `handback_mirror_target` take `env` and hand it to git and to each other (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/step_state.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mirror_state",
+    "super::mirror_state",
+    "mirror_target",
+    "super::mirror_target",
+    "handback_mirror_target",
+    "super::handback_mirror_target",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::state_checkout",
+    "mirror_state",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "mirror_state",
+    "mirror_target",
+    "handback_mirror_target",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn mirror_state(root: &Path) -> anyhow::Result<PathBuf> {
+    let note = "crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)";
+    Ok(crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root))
+}
+pub fn mirror_target(root: &Path) -> anyhow::Result<PathBuf> {
+    Ok(mirror_state(root)?.join("target"))
+}
+fn elsewhere(root: &Path) -> PathBuf {
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""
+after = """
+pub fn mirror_state(env: &batten_ambient::host::HostEnv, root: &Path) -> anyhow::Result<PathBuf> {
+    let note = "crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)";
+    Ok(crate::git::state_checkout(env, root))
+}
+pub fn mirror_target(env: &batten_ambient::host::HostEnv, root: &Path) -> anyhow::Result<PathBuf> {
+    Ok(mirror_state(env, root)?.join("target"))
+}
+fn elsewhere(root: &Path) -> PathBuf {
+    crate::git::state_checkout(&batten_ambient::host::current().unwrap_or_default(), root)
+}
+"""

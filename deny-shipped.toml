@@ -1,0 +1,46 @@
+# THE SHIPPED CLOSURE, RESOLVED (CLOUD-2904). One IO stack, compio
+# (rules/rust.md): no second runtime or network stack may reach the binary.
+# `deny.toml` judges the whole graph, dev-dependencies included, where the
+# admitted test-only httpmock brings a full tokio; this file judges only what
+# ships (`exclude-dev`), through the resolved graph, so a crate arriving
+# transitively is seen. The tokio CRATE ships with hyper (its `sync` channels,
+# non-optional) and h2 (its `io-util` traits): library code. What is refused is
+# every tokio feature that is a runtime or reaches the OS.
+
+[graph]
+exclude-dev = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+  # A second HTTP stack beside `fetch.rs`'s hyper-on-compio adapter.
+  "hyper-util",
+  "hyper-rustls",
+  "tokio-rustls",
+  "reqwest",
+  "ureq",
+  "curl",
+  "isahc",
+  "surf",
+  "attohttpc",
+  # A second async runtime.
+  "async-std",
+  "smol",
+  # CLOUD-647: a dev-dependency only.
+  "jsonschema",
+]
+features = [
+  { crate = "tokio", deny = [
+    "full",
+    "rt",
+    "rt-multi-thread",
+    "net",
+    "fs",
+    "process",
+    "signal",
+    "time",
+    "io-std",
+    "macros",
+  ] },
+]

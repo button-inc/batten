@@ -1,0 +1,38 @@
+requires = "^1.16"
+summary = "the record store's callers whose names other modules reuse (`load`, `consume`, `measured`, `shared_store`) take where the run keeps its unit stores (AU31), each only in the one file it lives in"
+edition = "2024"
+roots = [
+  "crates/batten/src/admission.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/mutate/resume.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load",
+    "consume",
+    "measured",
+    "shared_store",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn load(files: &dyn Files, root: &Path) -> Vec<Record> {
+    let units = crate::record::open_units(stores, root);
+    Vec::new()
+}
+pub fn consume(files: &dyn Files, root: &Path) -> bool {
+    let note = "load(files, root)"; // a decoy in a string
+    !load(files, root).is_empty() && baseline::load(root).is_ok()
+}
+"""
+after = """
+pub fn load(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Vec<Record> {
+    let units = crate::record::open_units(stores, root);
+    Vec::new()
+}
+pub fn consume(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> bool {
+    let note = "load(files, root)"; // a decoy in a string
+    !load(stores, files, root).is_empty() && baseline::load(root).is_ok()
+}
+"""

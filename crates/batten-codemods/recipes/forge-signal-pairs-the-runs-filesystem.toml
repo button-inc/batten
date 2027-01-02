@@ -1,0 +1,19 @@
+requires = "^1.9"
+summary = "The run's filesystem took the CI signal verbs and a forge query's per-member walk past clippy's limit of seven arguments (AU31): each pairs it with the value beside it"
+edition = "2024"
+roots = ["crates/batten/src/ci_signal.rs", "crates/batten/src/forge_query.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "run_divergence",
+    "run_nonverdict",
+  ], pair = [
+    "files",
+    "fixture",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "produce_each",
+  ], pair = [
+    "files",
+    "query",
+  ] },
+]

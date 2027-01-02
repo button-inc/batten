@@ -1,0 +1,55 @@
+requires = "^1.28"
+summary = "A function that already holds the run passes the run's filesystem, never the disk by name (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/hook.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/step.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "read_json",
+    "crate::record::keyed_remove",
+    "crate::record::keyed_write",
+    "crate::record::keyed_read",
+  ], from = [
+    "&crate::fsio::disk::Disk",
+  ], to = "cache.files()", within = [
+    "derive_tree_inner",
+    "derive_binary",
+    "record_inventory",
+    "record_conformance",
+    "record_as",
+    "keep_config_reads",
+    "observed_config_said",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "protected_write",
+    "crate::since::recorded",
+  ], from = [
+    "&crate::fsio::disk::Disk",
+  ], to = "files", within = [
+    "command_line_gates",
+    "since_additions",
+  ] },
+]
+fixtures = [
+  { before = """
+fn derive_binary(cache: &Cache, scan: &Path) {
+    let said = "read_json(&crate::fsio::disk::Disk, scan)";
+    read_json(&crate::fsio::disk::Disk, scan);
+}
+fn holds_no_run(scan: &Path) {
+    read_json(&crate::fsio::disk::Disk, scan);
+}
+""", after = """
+fn derive_binary(cache: &Cache, scan: &Path) {
+    let said = "read_json(&crate::fsio::disk::Disk, scan)";
+    read_json(cache.files(), scan);
+}
+fn holds_no_run(scan: &Path) {
+    read_json(&crate::fsio::disk::Disk, scan);
+}
+""" },
+]

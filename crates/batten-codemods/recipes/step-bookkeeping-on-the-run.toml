@@ -1,0 +1,48 @@
+requires = "^1.18"
+summary = "a run's step bookkeeping is its own (CLOUD-2904 AU30): the receipt read that marks a flaky key and the records line that drains written records take the run's `StepMemo` from the parse cache every caller holds, so no process slot counts two runs together"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "receipt_read",
+    "records_line",
+  ], param = "memo: &StepMemo", arg = "cache.step_memo()", test_arg = "&super::StepMemo::new()" },
+]
+
+[[fixtures]]
+before = """
+fn receipt_read(stores: &dyn Stores, root: &Path, step: &str, key: &str) -> Option<String> {
+    None
+}
+
+fn records_line(step: &str) -> String {
+    String::new()
+}
+
+fn check(cache: &ParseCache, root: &Path, step: &str, key: &str) {
+    let note = "receipt_read(cache.stores(), root, step, key)"; // a decoy in a string
+    // records_line(step) in a comment
+    let body = receipt_read(cache.stores(), root, step, key);
+    counters(err, &records_line(step));
+    let _ = other::receipt_read(cache.stores(), root, step, key);
+    let _ = self.records_line(step);
+}
+"""
+after = """
+fn receipt_read(memo: &StepMemo, stores: &dyn Stores, root: &Path, step: &str, key: &str) -> Option<String> {
+    None
+}
+
+fn records_line(memo: &StepMemo, step: &str) -> String {
+    String::new()
+}
+
+fn check(cache: &ParseCache, root: &Path, step: &str, key: &str) {
+    let note = "receipt_read(cache.stores(), root, step, key)"; // a decoy in a string
+    // records_line(step) in a comment
+    let body = receipt_read(cache.step_memo(), cache.stores(), root, step, key);
+    counters(err, &records_line(cache.step_memo(), step));
+    let _ = other::receipt_read(cache.stores(), root, step, key);
+    let _ = self.records_line(step);
+}
+"""

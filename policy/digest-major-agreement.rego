@@ -69,11 +69,11 @@ lock_path := "Cargo.lock"
 crypto_crates := {"hmac", "sha2"}
 
 manifest_lines := lines if {
-	lines := input.tree.lines[manifest_path]
+	lines = input.tree.lines[manifest_path]
 }
 
 lock_lines := lines if {
-	lines := input.tree.lines[lock_path]
+	lines = input.tree.lines[lock_path]
 }
 
 unquoted(text) := replace(text, "\"", "")
@@ -113,7 +113,7 @@ declared contains name if {
 	j > deps_start
 	j < deps_end
 	contains(line, "=")
-	name := unquoted(trim_space(substring(line, 0, indexof(line, "="))))
+	name = unquoted(trim_space(substring(line, 0, indexof(line, "="))))
 	name != ""
 }
 
@@ -145,12 +145,17 @@ another_package_after(i) if {
 field(i, key) := value if {
 	some j in numbers.range(i, package_end(i) - 1)
 	startswith(lock_lines[j], concat("", [key, " = "]))
-	value := unquoted(substring(lock_lines[j], count(key) + 3, -1))
+	value = unquoted(substring(lock_lines[j], count(key) + 3, -1))
 }
 
 # The major.minor of a semver string, which is what "major" means for a
 # pre-1.0 crate: the leading zero is not the compatibility boundary.
+#
+# READ ONLY FROM A VALID VERSION (CLOUD-2906): Rego has no component accessor,
+# so the line is a split, and a split over text that is not semver names a
+# line no crate has. `semver.is_valid` admits the version first.
 line_of(version) := concat(".", [parts[0], parts[1]]) if {
+	semver.is_valid(version)
 	parts := split(version, ".")
 	count(parts) >= 2
 }
@@ -336,6 +341,6 @@ test_a_bare_entry_beside_several_majors_is_could_not_look if {
 	v.verdict == "lock read unclear"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/digest_major_agreement.rs
-#MUTANT reads-no-resolution|s@^\tcount({resolved(c) \x7c some c in judged}) > 1$@\tfalse@|the_half_bump_is_refused
-#MUTANT transitive-crate-enrolled|s@^\tcrate in declared$@\ttrue@|a_transitive_crate_on_another_major_is_not_ours
+#MUTANT-SUITE policy:policy/digest-major-agreement.rego
+#MUTANT reads-no-resolution|s@^\tcount({resolved(c) \x7c some c in judged}) > 1$@\tfalse@|test_a_split_across_majors_is_refused
+#MUTANT transitive-crate-enrolled|s@^\tcrate in declared$@\ttrue@|test_a_transitive_crate_on_another_major_is_not_ours

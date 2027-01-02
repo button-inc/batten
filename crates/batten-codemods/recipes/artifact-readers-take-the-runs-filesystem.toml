@@ -1,0 +1,53 @@
+requires = "^1.28"
+summary = "The disk readers of artifact.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/artifact.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/perf.rs",
+  "crates/batten/src/step.rs",
+]
+bases = [
+  { under = "crates/batten/src/artifact.rs", base = "" },
+  { under = "", base = "artifact::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "crate::artifact::artifact_digest",
+    "super::artifact_digest",
+    "{base}artifact_digest",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::artifact::artifact_digest",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&*memory", within = [
+    "a_red_replays_red_at_the_same_binary",
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::artifact::artifact_digest",
+    "super::artifact_digest",
+    "{base}artifact_digest",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "arms",
+    "measure",
+  ] },
+]
+fixtures = [
+  { before = """
+fn artifact_digest(root: &Path) {
+    let s = "artifact_digest(root)";
+    artifact_digest(root);
+    other::artifact_digest(root);
+}
+""", after = """
+fn artifact_digest(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "artifact_digest(root)";
+    artifact_digest(files, root);
+    other::artifact_digest(root);
+}
+""" },
+]

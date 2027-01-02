@@ -1,0 +1,111 @@
+requires = "^1.16"
+summary = "The gate, provisioning, step and record bodies that already hold the run's parse cache or filesystem reach the disk through it (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/capture.rs",
+  "crates/batten/src/ci_step.rs",
+  "crates/batten/src/land/receipts.rs",
+  "crates/batten/src/mcp.rs",
+  "crates/batten/src/policy.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/sbom.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/src/wiring.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "cache.files().create_dir_all_at", within = [
+    "archive_suite",
+    "credential_usable",
+    "link_git_hooks",
+    "published_to",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "derive_binary",
+    "derive_tree_inner",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "cache.files().remove_file_at", within = [
+    "archive_suite",
+    "link_git_hooks",
+    "seal",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "derive_binary",
+    "derive_tree",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_dir_all",
+  ], to = "cache.files().remove_dir_all", within = [
+    "after_miss",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "cache.files().source_text_at", within = [
+    "policy_rule_verdict",
+    "trust_names",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+  ], to = "files.source_text_at", within = [
+    "spawn_record",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::whole_text",
+  ], to = "cache.files().source_text_at", within = [
+    "publish_reach_in_flight",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "cache.files().replace_at", within = [
+    "credential_usable",
+    "policy_rule_verdict",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "run",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+
+fn credential_usable(cache: &H, root: &Path) -> Result<()> {
+    let s = "crate::durable::replace(p)";
+    // crate::durable::replace(p)
+    crate::durable::replace(parent)?;
+    other::replace(parent)?;
+    Ok(())
+}
+fn holds_no_run(root: &Path) -> Result<()> {
+    crate::durable::replace(&work)?;
+    Ok(())
+}
+""", after = """
+use crate::fsio::files::FilesAt as _;
+use std::path::Path;
+
+fn credential_usable(cache: &H, root: &Path) -> Result<()> {
+    let s = "crate::durable::replace(p)";
+    // crate::durable::replace(p)
+    cache.files().replace_at(parent)?;
+    other::replace(parent)?;
+    Ok(())
+}
+fn holds_no_run(root: &Path) -> Result<()> {
+    crate::durable::replace(&work)?;
+    Ok(())
+}
+""" },
+]

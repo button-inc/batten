@@ -123,7 +123,7 @@ fn fixture(name: &str) -> PathBuf {
     let dir = scratch(&format!("minted-facts-{name}"));
     write(&dir, "batten.toml", &config());
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["add", "-A"]);
     dir
 }
@@ -150,7 +150,7 @@ fn receipt(repo: &Path, key: &str, status: &str, taken: u64) {
 
 /// Seconds since the epoch, for a receipt written "just now".
 fn now() -> u64 {
-    std::time::SystemTime::now()
+    batten_ambient::clock::real::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
@@ -158,7 +158,7 @@ fn now() -> u64 {
 fn check(dir: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

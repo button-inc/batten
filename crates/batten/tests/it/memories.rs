@@ -45,7 +45,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{git_in, run, scratch, stdout, write};
+use common::{git_in, run_in, scratch, write};
 
 /// The rule's own id, which is also what `--rule` selects.
 const RULE: &str = "memory point missing";
@@ -58,7 +58,7 @@ const RULE: &str = "memory point missing";
 /// module the engine can no longer load.
 fn fixture(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
     let dir = scratch(name);
-    let module = std::fs::read_to_string(
+    let module = batten::fsio::stream::source_text(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("policy/memories.rego"),
@@ -156,9 +156,11 @@ target = "policy/memories.rego"
     for (path, body) in files {
         write(&dir, path, body);
     }
-    git_in(&dir, &["init", "--initial-branch=main"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "fixture"]);
+    // IN PROCESS (CLOUD-2904): gix initialises and commits what three `git`
+    // processes did, which were most of a case's time on the release build.
+    let mut paths = Vec::new();
+    common::worktree_files(&dir, &dir, &mut paths);
+    batten::gitwrite::commit_paths(&dir, &paths, "fixture").expect("commit the fixture");
     dir
 }
 
@@ -171,8 +173,10 @@ target = "policy/memories.rego"
 /// while the exit code was already right — a false negative that looked like a
 /// broken predicate.
 fn judge(dir: &Path) -> (Option<i32>, String) {
-    let out = run(dir, &["check", "--rule", RULE]);
-    (out.status.code(), stdout(&out))
+    // IN PROCESS (CLOUD-2904): the same `check --rule` the binary dispatches,
+    // through `common::run_in`, so a case pays no process.
+    let ran = run_in(dir, &["check", "--rule", RULE]);
+    (Some(ran.code), ran.out)
 }
 
 /// A memory tree whose graph is coherent.
@@ -454,8 +458,7 @@ fn an_unreadable_referrer_reaches_the_could_not_look_channel() {
     // express the case at all.
     std::fs::write(dir.join("BROKEN.md"), [0x6d, 0x65, 0x6d, 0x3a, 0xff, 0xfe])
         .expect("write the unreadable referrer");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "an unreadable referrer"]);
+    crate::common::commit_all(&dir, "an unreadable referrer");
 
     let (code, said) = judge(&dir);
     assert_eq!(
@@ -492,58 +495,78 @@ fn the_finding_carries_no_prose_from_the_referrer() {
     );
 }
 
-// --- the per-file read ceiling (CLOUD-1934) ----------------------------------
+// --- a memory arrives whole (the `doctrine` preset's standing half) ----------
 //
-// A memory is read whole or not at all: past what one `read_memory` returns, the
-// host hands back a short preview and the session acts on rules it never saw. So
-// the ceiling is per FILE, declared as `[budget.<name>] max_bytes_per_file` and
-// enforced by `check`. These cases own the boundary: exactly at the ceiling
-// passes, one byte over refuses and names the file.
+// A memory is read whole or not at all: past the spill threshold, a tool read
+// hands back a pointer to a saved copy and the session acts on rules it never
+// saw. So the per-file limit is the spill threshold itself, `[capture]
+// result_max_tokens`, judged by the spill's own `o200k` counter. These cases
+// own the boundary: exactly at the threshold passes, one token over refuses
+// and names the file — and they read the count off the same counter, so the
+// fixture states its size exactly.
 
-/// The ceiling these fixtures declare. Small, so a fixture states its size
-/// exactly rather than approximately.
-const CEILING: usize = 64;
-
-/// A repository declaring only a memories budget, with one memory of `bytes`
-/// bytes and a small sibling that is always within the ceiling.
-fn ceiling_fixture(name: &str, bytes: usize) -> std::path::PathBuf {
+/// A repository enabling the `doctrine` preset's tree half over its memories,
+/// with one memory of `text` and a small sibling well inside any threshold,
+/// whose spill threshold is `bound` tokens.
+fn spill_fixture(name: &str, text: &str, bound: usize) -> std::path::PathBuf {
     let dir = scratch(name);
     write(
         &dir,
         "batten.toml",
         &format!(
-            "version = 1\n\n[budget.memories]\nfiles = [\".serena/memories/**/*.md\"]\nmax_tokens = 1000000\nmax_bytes_per_file = {CEILING}\n"
+            r#"version = 1
+
+[capture]
+result_max_tokens = {bound}
+
+[[rule]]
+id = "prose reach partial"
+no_fix_reason = "class 1: the repair is splitting a document, a judgement no command makes"
+kind = "policy"
+scope = "tree"
+preset = "doctrine"
+line_sources = [".serena/memories/**/*.md"]
+severity = "deny"
+"#
         ),
     );
-    write(&dir, ".serena/memories/sized.md", &"x".repeat(bytes));
+    write(&dir, ".serena/memories/sized.md", text);
     write(&dir, ".serena/memories/small/note.md", "short\n");
     common::init_repo(&dir);
     git_in(&dir, &["add", "-A"]);
     dir
 }
 
+/// A memory of many tokens, and its count by the spill's own counter.
+fn sized_memory() -> (String, usize) {
+    let text = "a rule an agent must read whole\n".repeat(40);
+    let tokens = batten::budget::tokens(text.trim_end_matches('\n'));
+    (text, tokens)
+}
+
 #[test]
-fn a_memory_exactly_at_the_ceiling_passes() {
-    // THE BOUNDARY IS `<=`. `memory-ceiling-off-by-one` turns the comparison into
-    // `>=`, which refuses this file, so this case is what kills it.
-    let dir = ceiling_fixture("memories-ceiling-at", CEILING);
-    let out = run(&dir, &["check"]);
-    let said = stdout(&out);
+fn a_memory_exactly_at_the_spill_threshold_passes() {
+    // THE BOUNDARY IS `<=`: a read of exactly the threshold arrives whole.
+    let (text, tokens) = sized_memory();
+    let dir = spill_fixture("memories-spill-at", &text, tokens);
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
     assert_eq!(
-        out.status.code(),
-        Some(0),
-        "a memory exactly at the ceiling is readable whole\n{said}"
+        out.code, 0,
+        "a memory exactly at the threshold arrives whole\n{said}"
     );
 }
 
 #[test]
-fn a_memory_one_byte_over_the_ceiling_is_refused_by_path() {
-    // One byte over refuses, and the finding points at the FILE — the thing to
-    // split — never at the set, and never at the small sibling that is fine.
-    let dir = ceiling_fixture("memories-ceiling-over", CEILING + 1);
-    let out = run(&dir, &["check"]);
-    let said = stdout(&out);
-    assert_eq!(out.status.code(), Some(2), "{said}");
+fn a_memory_one_token_past_the_spill_threshold_is_refused_by_path() {
+    // One token over refuses, and the finding points at the FILE — the thing
+    // to split — never at the small sibling that arrives whole.
+    let (text, tokens) = sized_memory();
+    let dir = spill_fixture("memories-spill-over", &text, tokens - 1);
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
+    assert_eq!(out.code, 2, "{said}");
+    assert!(said.contains("prose reach partial"), "{said}");
     assert!(said.contains(".serena/memories/sized.md"), "{said}");
     assert!(!said.contains("small/note.md"), "{said}");
 }

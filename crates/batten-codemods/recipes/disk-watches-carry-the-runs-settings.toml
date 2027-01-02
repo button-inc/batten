@@ -1,0 +1,32 @@
+requires = "^1.19"
+summary = "A disk watch carries the settings of the run it watches (CLOUD-2904 AU30): each case's watch in `disk_watch` states the default settings; the step watcher's own `DiskWatch` (`lib.rs`, one site) states `collect::Settings::of(cache)`"
+edition = "2024"
+roots = ["crates/batten/src/disk_watch.rs"]
+steps = [
+  { primitive = "add-struct-field", ty = "DiskWatch", after = "record", field = "settings", value = "crate::collect::Settings::default()" },
+]
+
+[[fixtures]]
+before = """
+#[test]
+fn a_watch_samples() {
+    let note = "DiskWatch { record: None }";
+    let watch = DiskWatch {
+        repo,
+        record: None,
+    };
+    let other = Other { record: None };
+}
+"""
+after = """
+#[test]
+fn a_watch_samples() {
+    let note = "DiskWatch { record: None }";
+    let watch = DiskWatch {
+        repo,
+        record: None,
+        settings: crate::collect::Settings::default(),
+    };
+    let other = Other { record: None };
+}
+"""

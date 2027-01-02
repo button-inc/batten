@@ -1,0 +1,47 @@
+requires = "^1.18"
+summary = "The facts cache's readers two steps out (the checked and bytecode policy loads, a reading's acquisition, the changed-set memo, the step's config answers, the transcript's appended tally) take where the run keeps its unit stores (AU31); the epoch's described cache binds them from the parse cache it holds"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "load_checked",
+    "with_bytecode",
+    "read_cached",
+    "acquire_reading",
+    "acquire_declared",
+    "crate::rules::acquire_declared",
+    "rules::acquire_declared",
+    "super::acquire_declared",
+    "changed_sets",
+    "config_said",
+    "config_raw_said",
+    "tally_appended",
+    "transcript::tally_appended",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "bind-at-entry", within = [
+    "describe_cached",
+  ], statement = "let stores = cache.stores();" },
+]
+
+[[fixtures]]
+before = """
+fn config_said(files: &dyn Files, root: &Path) -> Option<String> {
+    let note = "config_said(files, root)"; // a decoy in a string
+    config_raw_said(root).or_else(|| other::config_said(files, root))
+}
+fn describe_cached(cache: &ParseCache, state: &Path) -> Option<String> {
+    // config_said(files, root) in a comment
+    read_cache(stores, state, "k")
+}
+"""
+after = """
+fn config_said(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Option<String> {
+    let note = "config_said(files, root)"; // a decoy in a string
+    config_raw_said(stores, root).or_else(|| other::config_said(files, root))
+}
+fn describe_cached(cache: &ParseCache, state: &Path) -> Option<String> {
+    let stores = cache.stores();
+    // config_said(files, root) in a comment
+    read_cache(stores, state, "k")
+}
+"""

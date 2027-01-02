@@ -1,0 +1,98 @@
+requires = "^1.23"
+summary = "Whole seconds since the epoch are read on the run's clock (CLOUD-2904 AU30): a holder of the run's cache reads `cache.clock()`, a forge exchange its forge value's, so an age, a lease beat or a recorded stamp is the run's time and never the host's"
+edition = "2024"
+roots = [
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/ci_signal.rs",
+  "crates/batten/src/forge_query.rs",
+  "crates/batten/src/release_state.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten-base/src/rest.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "now_unix",
+    "clock::now_unix",
+    "crate::clock::now_unix",
+    "boundary_epoch",
+  ], to = "cache.clock().unix_seconds", within = [
+    "admission_anchor",
+    "bet_liveness",
+    "board_check_over",
+    "carry",
+    "claim_check_judged",
+    "defer_backgrounded",
+    "engine_outdated",
+    "filed_here_rows",
+    "hand_back_the_lease",
+    "holder_head",
+    "lease_reading",
+    "notice_once",
+    "pending_for",
+    "publish_in_flight",
+    "push_to_supervisor",
+    "record_as",
+    "record_history_reads",
+    "resolve_backgrounded",
+    "retain_shared_at_entry",
+    "run",
+    "run_baseline",
+    "run_claim_bot",
+    "run_divergence",
+    "run_forge_poll",
+    "run_in_flight",
+    "run_land_fast_forward",
+    "run_land_lease",
+    "run_land_singleton",
+    "run_landed_abandoned",
+    "run_lease",
+    "run_lease_guard_unleased",
+    "run_lease_hold",
+    "run_mutate_cargo",
+    "run_mutate_sweep",
+    "run_on_stop",
+    "run_reach_seed",
+    "run_rules",
+    "run_task",
+    "run_test_replay",
+    "state_repo_for",
+    "write_records_for",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::clock::now_unix",
+  ], to = "fixture.clock().unix_seconds", within = [
+    "download",
+    "exchange",
+    "get_many",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn carry(cache: &ParseCache) -> i64 {
+    let note = "now_unix()";
+    // now_unix() is prose here
+    let same = other::now_unix();
+    i64::try_from(now_unix()).unwrap_or(i64::MAX)
+}
+fn exchange(fixture: &Fixture) {
+    let now = crate::clock::now_unix();
+}
+fn unlisted() -> u64 {
+    now_unix()
+}
+"""
+after = """
+fn carry(cache: &ParseCache) -> i64 {
+    let note = "now_unix()";
+    // now_unix() is prose here
+    let same = other::now_unix();
+    i64::try_from(cache.clock().unix_seconds()).unwrap_or(i64::MAX)
+}
+fn exchange(fixture: &Fixture) {
+    let now = fixture.clock().unix_seconds();
+}
+fn unlisted() -> u64 {
+    now_unix()
+}
+"""

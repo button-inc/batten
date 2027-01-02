@@ -160,7 +160,8 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// The record this branch accumulated, or the empty string when none was written.
 fn record(dir: &Path) -> String {
-    fs::read_to_string(dir.join(".git/batten-receipts/board-writes.work")).unwrap_or_default()
+    batten::fsio::stream::source_text(dir.join(".git/batten-receipts/board-writes.work"))
+        .unwrap_or_default()
 }
 
 /// Mint a claim receipt naming `ids`, the way `claim check` does on its pullable
@@ -180,8 +181,10 @@ fn claim(dir: &Path, ids: &str) {
 
 /// The record filed under one claim's partition.
 fn record_under(dir: &Path, claim: &str) -> String {
-    fs::read_to_string(dir.join(format!(".git/batten-receipts/board-writes.work.{claim}")))
-        .unwrap_or_default()
+    batten::fsio::stream::source_text(
+        dir.join(format!(".git/batten-receipts/board-writes.work.{claim}")),
+    )
+    .unwrap_or_default()
 }
 
 /// A `PostToolUse` envelope carrying an MCP content-block response.
@@ -190,7 +193,7 @@ fn payload(tool: &str, input: &str, result: &str) -> String {
     // content-block list whose text is the row as JSON. The retired suite's
     // header recorded this as measured rather than assumed, because a body
     // written against the documented flat-object shape reads nothing.
-    let text = serde_json::to_string(result).expect("encode result");
+    let text = batten_facts::json::to_string(result).expect("encode result");
     let blocks = format!(r#"[{{"type":"text","text":{text}}}]"#);
     format!(
         r#"{{"hook_event_name":"PostToolUse","tool_name":{tool:?},"tool_input":{input},"tool_response":{blocks}}}"#

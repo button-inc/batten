@@ -1,0 +1,58 @@
+---
+when:
+  scheme: https
+  host: api.anthropic.com
+  path: /recorded/mcp
+  method: POST
+  json_body_includes:
+    - method: initialize
+then:
+  status: 200
+  header:
+    - name: content-type
+      value: application/json
+  body: "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"tools\":{\"listChanged\":true}},\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"claude-code-remote\",\"version\":\"1.0.0\"}}}"
+---
+when:
+  scheme: https
+  host: api.anthropic.com
+  path: /recorded/mcp
+  method: POST
+  json_body_includes:
+    - method: notifications/initialized
+then:
+  status: 202
+  header: []
+  body: ""
+---
+when:
+  scheme: https
+  host: api.anthropic.com
+  path: /recorded/mcp
+  method: POST
+  json_body_includes:
+    - method: tools/call
+      params:
+        name: get_session
+then:
+  status: 200
+  header:
+    - name: content-type
+      value: application/json
+  body: "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ccr\\\":{\\\"configured_model\\\":\\\"recorded\\\",\\\"connection_status\\\":\\\"recorded\\\",\\\"created_at\\\":\\\"recorded\\\",\\\"environment_id\\\":\\\"recorded\\\",\\\"environment_kind\\\":\\\"recorded\\\",\\\"external_metadata\\\":{},\\\"foreground_active\\\":true,\\\"id\\\":\\\"recorded\\\",\\\"origin\\\":\\\"recorded\\\",\\\"permission_mode\\\":\\\"recorded\\\",\\\"session_context\\\":{\\\"effort_level\\\":\\\"recorded\\\",\\\"model\\\":\\\"recorded\\\",\\\"outcomes\\\":[{\\\"git_repository\\\":{\\\"git_info\\\":{\\\"branches\\\":[\\\"recorded\\\"],\\\"repo\\\":\\\"recorded\\\"}}}],\\\"permission_mode\\\":\\\"recorded\\\",\\\"sources\\\":[{\\\"git_repository\\\":{\\\"revision\\\":\\\"recorded\\\",\\\"url\\\":\\\"recorded\\\"}},{\\\"git_repository\\\":{\\\"url\\\":\\\"recorded\\\"}},{\\\"git_repository\\\":{\\\"url\\\":\\\"recorded\\\"}}]},\\\"session_status\\\":\\\"recorded\\\",\\\"status_bucket\\\":\\\"recorded\\\",\\\"task_summary\\\":\\\"recorded\\\",\\\"title\\\":\\\"recorded\\\",\\\"unread\\\":true,\\\"updated_at\\\":\\\"recorded\\\"},\\\"lineage\\\":{\\\"depth\\\":0,\\\"limit\\\":8}}\",\"type\":\"text\"}]}}"
+---
+when:
+  scheme: https
+  host: api.anthropic.com
+  path: /recorded/mcp
+  method: POST
+  json_body_includes:
+    - method: tools/call
+      params:
+        name: no_such_tool
+then:
+  status: 200
+  header:
+    - name: content-type
+      value: application/json
+  body: "{\"error\":{\"code\":-32602,\"message\":\"tool 'no_such_tool' not found: tool not found\"},\"id\":2,\"jsonrpc\":\"2.0\"}"

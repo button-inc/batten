@@ -43,17 +43,16 @@
 
 use crate::common;
 
+use crate::common::{Held, held};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "release check partial",
         "kind": "policy",
         "scope": "tree",
@@ -67,8 +66,8 @@ fn row() -> Rule {
 
 /// A scratch tree carrying a release workflow, a config, and the committed
 /// module.
-fn tree(name: &str, targets: &[&str], platforms: &[&str]) -> PathBuf {
-    let root = common::scratch(&format!("release-provision-parity-{name}"));
+fn tree(name: &str, targets: &[&str], platforms: &[&str]) -> Held {
+    let root = held::scratch(&format!("release-provision-parity-{name}"));
     let mut matrix = String::new();
     for target in targets {
         write!(
@@ -77,7 +76,7 @@ fn tree(name: &str, targets: &[&str], platforms: &[&str]) -> PathBuf {
         )
         .expect("writing to a String cannot fail");
     }
-    common::write(
+    held::put(
         &root,
         ".github/workflows/dist.yml",
         &format!(
@@ -92,7 +91,7 @@ fn tree(name: &str, targets: &[&str], platforms: &[&str]) -> PathBuf {
         )
         .expect("writing to a String cannot fail");
     }
-    common::write(
+    held::put(
         &root,
         "batten.toml",
         &format!(
@@ -105,22 +104,22 @@ fn tree(name: &str, targets: &[&str], platforms: &[&str]) -> PathBuf {
 
 /// The COMMITTED module, copied in rather than restated: an inline copy would
 /// drift from the shipped one and pass while the real gate was broken.
-fn install_module(root: &Path) {
+fn install_module(root: &Held) {
     let source = common::at_root("policy/release-provision-parity.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/release-provision-parity.rego"))
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(source, root.join("policy/release-provision-parity.rego"))
         .expect("install committed module");
 }
 
-fn findings(root: &Path) -> Vec<String> {
+fn findings(root: &Held) -> Vec<String> {
     findings_declared_by(root, root)
 }
 
-fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
-    let verdicts = common::verdicts_in(vocabulary_root);
-    rules::run_static(
+fn findings_declared_by(root: &impl held::Root, vocabulary_root: &Held) -> Vec<String> {
+    let verdicts = held::verdicts_in(vocabulary_root);
+    held::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -133,6 +132,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row")
     .findings
@@ -168,9 +168,31 @@ fn this_repository_is_clean_today() {
     //
     // The scratch name is this case's own: nextest runs each case in its own
     // process, and a shared name is a wipe under another process's read.
-    let only = common::scratch("release-provision-parity-vocabulary-real-tree");
+    let only = held::scratch("release-provision-parity-vocabulary-real-tree");
     install_module(&only);
-    let found = findings_declared_by(&root, &only);
+    // THE CHECKED LOAD, as before CLOUD-2904's cached-program helpers: over the
+    // real tree this case also proves the committed module loads without a
+    // config fault, which the cached path does not re-derive.
+    let verdicts = held::verdicts_in(&only);
+    let found: Vec<String> = held::run_static(
+        &[row()],
+        &[],
+        batten::policy::Vocabulary {
+            patterns: &[],
+            verdicts: &verdicts,
+            words: None,
+            recorders: &[],
+            registers: &[],
+            traversals: &[],
+            records: &[],
+        },
+        &root,
+    )
+    .expect("the read surface runs a policy row")
+    .findings
+    .into_iter()
+    .map(|finding| finding.path)
+    .collect();
     assert!(
         found.is_empty(),
         "every published target is pinned or a declared gap: {found:?}"
@@ -219,8 +241,8 @@ fn a_target_the_mapping_does_not_name_is_refused() {
 /// rather than leaving the finding set empty.
 #[test]
 fn an_unparsed_release_workflow_is_reported() {
-    let root = common::scratch("release-provision-parity-unparsed");
-    common::write(
+    let root = held::scratch("release-provision-parity-unparsed");
+    held::put(
         &root,
         ".github/workflows/dist.yml",
         "name: [unterminated\n  - : :\n",

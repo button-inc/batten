@@ -1,0 +1,46 @@
+requires = "^1.18"
+summary = "the landing race's own record writers take the run's stores paired with its filesystem (AU31): one value where two always travel together, which keeps `verify_raced` under clippy's line limit"
+edition = "2024"
+roots = ["crates/batten/src/land.rs", "crates/batten/src/lib.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "record_watch",
+    "branch_moved_since",
+    "record_line",
+    "record_lines",
+  ], pair = [
+    "stores",
+    "files",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "land::record_line",
+    "land::record_lines",
+  ], at = [
+    0,
+    1,
+  ], pair = [
+    "stores",
+    "files",
+  ] },
+  { primitive = "join-tuple-argument", functions = [
+    "settle_race",
+  ], first = "stores" },
+]
+
+[[fixtures]]
+before = """
+fn record_watch(stores: &dyn Stores, files: &dyn Files, owner: &Path) {}
+fn race(stores: &dyn Stores, files: &dyn Files, owner: &Path) {
+    let note = "record_watch(stores, files, owner)";
+    other::record_watch(stores, files, owner);
+    record_watch(stores, files, owner);
+}
+"""
+after = """
+fn record_watch((stores, files): (&dyn Stores, &dyn Files), owner: &Path) {}
+fn race(stores: &dyn Stores, files: &dyn Files, owner: &Path) {
+    let note = "record_watch(stores, files, owner)";
+    other::record_watch(stores, files, owner);
+    record_watch((stores, files), owner);
+}
+"""

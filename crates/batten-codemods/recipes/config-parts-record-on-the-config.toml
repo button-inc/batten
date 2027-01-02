@@ -1,0 +1,29 @@
+requires = "^1.24"
+summary = "A config accessor records its read on the config's own recorder, which its run handed it, never in a process-wide set (AU30)"
+edition = "2024"
+roots = ["crates/batten/src/config_model.rs"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "batten_base::config_reads::mark",
+  ], to = "self.reads.mark" },
+]
+
+[[fixtures]]
+before = """
+impl Config {
+    /// Recorded by batten_base::config_reads::mark("version").
+    pub fn version(&self) -> &u32 {
+        batten_base::config_reads::mark("version");
+        &self.version
+    }
+}
+"""
+after = """
+impl Config {
+    /// Recorded by batten_base::config_reads::mark("version").
+    pub fn version(&self) -> &u32 {
+        self.reads.mark("version");
+        &self.version
+    }
+}
+"""

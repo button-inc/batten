@@ -1,0 +1,53 @@
+requires = "^1.22"
+summary = "The task-set record is found under the environment it is handed: its path, read, write and every reader and writer over them take `env` (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/taskset.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "record_path",
+    "read",
+    "write",
+    "cached",
+    "cached_bodies",
+    "cached_with_bodies",
+    "refresh",
+    "record",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "record_path",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn record_path(root: &Path) -> Option<PathBuf> {
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn read(root: &Path) -> Option<Record> {
+    let path = record_path(root)?;
+    let note = "read(root)";
+    let kept = std::fs::read(&path);
+    None
+}
+pub fn cached(root: &Path) -> TaskFacts {
+    read(root).map_or(Look::CouldNotLook, |record| Look::Is(record.tasks))
+}
+"""
+after = """
+fn record_path(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    crate::git::store_git_dir(env, root).ok()
+}
+fn read(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<Record> {
+    let path = record_path(env, root)?;
+    let note = "read(root)";
+    let kept = std::fs::read(&path);
+    None
+}
+pub fn cached(env: &batten_ambient::host::HostEnv, root: &Path) -> TaskFacts {
+    read(env, root).map_or(Look::CouldNotLook, |record| Look::Is(record.tasks))
+}
+"""

@@ -1,0 +1,12 @@
+requires = "^1.9"
+summary = "The raced verify, which gained the run's filesystem, takes its stall and ceiling limits as one pair, under clippy's argument limit (AU31)"
+edition = "2024"
+roots = ["crates/batten/src/land.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "verify_raced",
+  ], pair = [
+    "stall",
+    "ceiling",
+  ] },
+]

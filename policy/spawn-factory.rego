@@ -28,11 +28,11 @@
 #
 # NO INLINE REGEX, for the `[[pattern]]` rule: every test is a string builtin.
 #
-#MUTANT-SUITE crates/batten/tests/it/spawn_factory.rs
-#MUTANT qualified-unseen|s@^returns_command(line, _) if contains(line, "-> std::process::Command")$@returns_command(line, _) if false@|a_factory_returning_the_qualified_command_is_refused
-#MUTANT imported-unseen|s@^\tcontains(line, "-> Command")$@\tfalse@|a_factory_returning_the_imported_command_is_refused
-#MUTANT allowlist-widened|s@^\tnot allowed(path, owner(lines, i))$@\ttrue@|a_named_factory_is_not_refused
-#MUTANT clap-conflated|s@^\timports_std_command(lines)$@\ttrue@|a_clap_command_builder_is_not_a_spawn
+#MUTANT-SUITE policy:policy/spawn-factory.rego
+#MUTANT qualified-unseen|s@^returns_command(line, _) if contains(line, "-> std::process::Command")$@returns_command(line, _) if false@|test_an_unnamed_hk_factory_is_refused
+#MUTANT imported-unseen|s@^\tcontains(line, "-> Command")$@\tfalse@|test_an_unnamed_hk_factory_is_refused
+#MUTANT allowlist-widened|s@^\tnot allowed(path, owner(lines, i))$@\ttrue@|test_an_unnamed_hk_factory_is_refused
+#MUTANT clap-conflated|s@^\timports_std_command(lines)$@\ttrue@|test_clap_is_not_a_spawn
 
 # METADATA
 # description: |
@@ -54,10 +54,16 @@ allowlist := {
 		"pub(crate) fn batten()",
 		"pub(crate) fn batten_at_real_root()",
 		"pub(crate) fn git_command(",
+		# `pkl eval` with the CA selection applied: the suite's one pkl spawn
+		# (CLOUD-2841), so no case can spawn pkl without the flag.
+		"pub(crate) fn pkl_command()",
 		"pub(crate) fn task_bash(",
 		"pub(crate) fn task_command(",
 	],
 	"crates/batten/tests/it/primitives.rs": ["fn raw("],
+	# `hk`'s plan query, lifted out of `plan()` so a case reads in process that the
+	# caller's `HK_SKIP_STEPS` is removed (owner admission, 12 Dec, CLOUD-2904).
+	"crates/batten/src/hk.rs": ["pub fn plan_command("],
 }
 
 imports_std_command(lines) if {
@@ -130,6 +136,14 @@ test_the_named_factories_pass if {
 		"use std::process::{Command, Output};",
 		"pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {",
 	]}}}
+}
+
+test_the_hk_plan_factory_passes if {
+	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": ["pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {"]}}}
+}
+
+test_an_unnamed_hk_factory_is_refused if {
+	count(violation) == 1 with input as {"tree": {"lines": {"crates/batten/src/hk.rs": ["pub fn other_command(root: &Path) -> std::process::Command {"]}}}
 }
 
 test_clap_is_not_a_spawn if {

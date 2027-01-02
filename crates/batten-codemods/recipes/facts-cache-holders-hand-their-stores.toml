@@ -1,0 +1,47 @@
+requires = "^1.18"
+summary = "The facts cache's callers that hold the run's parse cache (the admission anchor, a call's facts and its dispatch, `config lint`, the rule-run entries, `doctor session`, the config-write check, the hook's config load and land's ready debt) hand that cache's unit stores (AU31)"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/lint.rs",
+  "crates/batten/src/rules.rs",
+]
+steps = [
+  { primitive = "respell-leading-argument", functions = [
+    "loaded_from_tree",
+    "ratcheted_for",
+    "session_facts",
+    "unminted_facts",
+    "external_facts",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "call_facts",
+    "dispatch_envelope",
+    "run",
+    "diagnose_session",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn run(cache: &ParseCache, root: &Path) -> Facts {
+    let note = "external_facts(stores, cache.files())"; // a decoy in a string
+    let _ = other::external_facts(stores, cache.files());
+    external_facts(stores, cache.files(), root)
+}
+fn elsewhere(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Facts {
+    external_facts(stores, files, root)
+}
+"""
+after = """
+fn run(cache: &ParseCache, root: &Path) -> Facts {
+    let note = "external_facts(stores, cache.files())"; // a decoy in a string
+    let _ = other::external_facts(stores, cache.files());
+    external_facts(cache.stores(), cache.files(), root)
+}
+fn elsewhere(stores: &dyn Stores, files: &dyn Files, root: &Path) -> Facts {
+    external_facts(stores, files, root)
+}
+"""

@@ -1,0 +1,51 @@
+requires = "^1.24"
+summary = "The engine's temp directory is the one the run's environment states, never the process's (CLOUD-2904)"
+edition = "2024"
+steps = [
+  { primitive = "respell-expression", from = "std::env::temp_dir()", to = "settings.env.temp_dir()", within = [
+    "collect_toward_max",
+  ] },
+  { primitive = "respell-expression", from = "std::env::temp_dir()", to = "env.temp_dir()", within = [
+    "resolved_path",
+    "lap_scratch",
+  ] },
+  { primitive = "respell-expression", from = "std::env::temp_dir()", to = "host_env.temp_dir()", within = [
+    "probe",
+    "spawn_command",
+  ] },
+  { primitive = "respell-expression", from = "std::env::temp_dir()", to = "cache.env().temp_dir()", within = [
+    "clear_leftovers",
+    "disk_watcher",
+    "produce",
+    "adjudicate_payload_promoted",
+    "read_payload",
+    "config_write_breaks",
+    "run_row_suite",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn lap_scratch(env: &HostEnv) -> PathBuf {
+    let note = "std::env::temp_dir()"; // std::env::temp_dir()
+    std::env::temp_dir().join("a")
+}
+fn clear_leftovers(cache: &ParseCache) {
+    for path in reap(&std::env::temp_dir()) {}
+}
+fn elsewhere() -> PathBuf {
+    std::env::temp_dir()
+}
+"""
+after = """
+fn lap_scratch(env: &HostEnv) -> PathBuf {
+    let note = "std::env::temp_dir()"; // std::env::temp_dir()
+    env.temp_dir().join("a")
+}
+fn clear_leftovers(cache: &ParseCache) {
+    for path in reap(&cache.env().temp_dir()) {}
+}
+fn elsewhere() -> PathBuf {
+    std::env::temp_dir()
+}
+"""

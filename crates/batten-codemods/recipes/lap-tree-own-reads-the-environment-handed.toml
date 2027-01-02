@@ -1,0 +1,33 @@
+requires = "^1.21"
+summary = "Inside the lap tree module, `staged`, `provision` and `provision_detached` take the environment and hand it to `git::uncommitted` (CLOUD-2904 AU30); its cases hand a sealed one"
+edition = "2024"
+roots = ["crates/batten/src/lap_tree.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "staged",
+    "provision",
+    "provision_detached",
+    "crate::git::uncommitted",
+    "git::uncommitted",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+pub fn staged(owner: &Path, commit: &str) -> Result<LapTree> {
+    let note = "staged(owner, commit)";
+    if crate::git::uncommitted(owner)? > 0 {
+        return provision_detached(owner, commit).map(|(tree, _)| tree);
+    }
+    provision(owner, commit)
+}
+"""
+after = """
+pub fn staged(env: &batten_ambient::host::HostEnv, owner: &Path, commit: &str) -> Result<LapTree> {
+    let note = "staged(owner, commit)";
+    if crate::git::uncommitted(env, owner)? > 0 {
+        return provision_detached(env, owner, commit).map(|(tree, _)| tree);
+    }
+    provision(env, owner, commit)
+}
+"""

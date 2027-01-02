@@ -1,0 +1,70 @@
+requires = "^1.16"
+summary = "the record partitions' and lap record's callers take where the run keeps its unit stores (AU31), since a partition is named by the claim the store holds; a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "filed_scan",
+    "wrapped",
+    "batten::mutate::resume::wrapped",
+    "seed_passes_in",
+    "mutate::resume::seed_passes_in",
+    "run_plan",
+    "family_path",
+    "record::family_path",
+    "plan_mechanisms",
+    "record::plan_mechanisms",
+    "stored_derived",
+    "crate::record::stored_derived",
+    "store_derived",
+    "named_path",
+    "recorded_stores",
+    "crate::recorder::recorded_stores",
+    "record_wait_entry",
+    "recorder::record_wait_entry",
+    "crate::recorder::record_wait_entry",
+    "batten::recorder::record_wait_entry",
+    "record_lap_line",
+    "crate::recorder::record_lap_line",
+    "after_miss",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "claim_of",
+    "crate::recorder::append_all",
+    "crate::mutate::resume::promote",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "run_closes",
+    "write_records_for",
+    "run_selected",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn named_path(files: &dyn Files, root: &Path, name: &str) -> Option<PathBuf> {
+    claim_of(stores, files, root).map(|claim| root.join(claim).join(name))
+}
+fn run_closes(cache: &ParseCache, root: &Path) -> Option<PathBuf> {
+    let note = "named_path(files, root, n)"; // a decoy in a string
+    claim_of(stores, cache.files(), root)?;
+    named_path(cache.files(), root, "closes")
+}
+fn other(files: &dyn Files, root: &Path) -> Option<PathBuf> {
+    receipt::named_path(files, root, "x") // a longer path names another function
+}
+"""
+after = """
+fn named_path(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path, name: &str) -> Option<PathBuf> {
+    claim_of(stores, files, root).map(|claim| root.join(claim).join(name))
+}
+fn run_closes(cache: &ParseCache, root: &Path) -> Option<PathBuf> {
+    let note = "named_path(files, root, n)"; // a decoy in a string
+    claim_of(cache.stores(), cache.files(), root)?;
+    named_path(stores, cache.files(), root, "closes")
+}
+fn other(files: &dyn Files, root: &Path) -> Option<PathBuf> {
+    receipt::named_path(files, root, "x") // a longer path names another function
+}
+"""

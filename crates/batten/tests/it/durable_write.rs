@@ -16,46 +16,51 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
 
 /// The module's own rule id, which is what a finding carries.
 const RAW: &str = "path write unsafe";
 
-fn repo(name: &str, source: &[&str]) -> PathBuf {
-    let root = common::scratch(name);
-    let subject = root.join("crates/batten/src/subject.rs");
-    fs::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
+fn repo(name: &str, source: &[&str]) -> Held {
+    repo_at(name, "crates/batten/src/subject.rs", source)
+}
+
+fn repo_at(name: &str, path: &str, source: &[&str]) -> Held {
+    let root = held::scratch(name);
+    let subject = root.join(path);
+    held::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
     let mut text = source.join("\n");
     text.push('\n');
-    fs::write(&subject, text).expect("write the subject");
+    held::write(&subject, text).expect("write the subject");
     let module = common::at_root("policy/durable-write.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(module, root.join("policy/durable-write.rego")).expect("install committed module");
+    held::create_dir_all(root.join("policy")).expect("scratch policy dir");
+    held::copy(module, root.join("policy/durable-write.rego")).expect("install committed module");
     root
 }
 
 /// The committed row's shape, including the `line_sources` glob without which
-/// the module reads no lines and refuses nothing.
+/// the module reads no lines and refuses nothing — READ from `batten.toml`, not
+/// restated: the hard-coded `crates/batten/src` copy outlived the row's widening
+/// to every crate (CLOUD-2789).
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "path write unsafe",
         "kind": "policy",
         "scope": "tree",
-        "line_sources": ["crates/batten/src/**/*.rs"],
+        "line_sources": crate::source_scope::committed_rule_sources(RAW, "line_sources"),
         "module": "policy/durable-write.rego",
         "severity": "deny",
     }))
     .expect("the loader accepts the committed row's shape")
 }
 
-fn findings(root: &Path) -> Vec<String> {
-    let verdicts = common::verdicts_in(root);
-    rules::run_static(
+fn findings(root: &Held) -> Vec<String> {
+    let verdicts = held::verdicts_in(root);
+    held::run_static(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -132,4 +137,19 @@ fn a_line_marked_as_a_stream_is_not_refused() {
         &["fn f(p: &str) { let _ = std::fs::File::create(p); } // stream: a child's stdout sink"],
     );
     assert!(findings(&root).is_empty());
+}
+
+/// CLOUD-2789: the crate split moved production code into `batten-base`,
+/// `batten-core` and the rest, and a raw write there is the same torn file. The
+/// fixture row is the committed one, so a row narrowed back to
+/// `crates/batten/src` — or a module whose `production` reads one crate — goes
+/// red here.
+#[test]
+fn a_raw_write_in_another_crate_is_refused() {
+    let root = repo_at(
+        "durable-other-crate",
+        "crates/batten-base/src/subject.rs",
+        &["fn f(p: &str) { let _ = std::fs::write(p, \"x\"); }"],
+    );
+    assert_eq!(findings(&root), [RAW]);
 }

@@ -82,3 +82,7 @@ __pycache__/
 # escape a config that denies its own repair; never committed — `no-armed-ripcord`
 # refuses a tracked one, and this keeps reaching that gate deliberate.
 .batten-ripcord
+
+# The vendored regorus run by its own manifest builds here (CLOUD-2904).
+/vendor/regorus/target/
+/vendor/regorus/Cargo.lock

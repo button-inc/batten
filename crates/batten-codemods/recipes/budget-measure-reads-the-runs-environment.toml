@@ -1,0 +1,87 @@
+requires = "^1.22"
+summary = "An instruction budget lists the tree under the run's environment (CLOUD-2904 AU30): `budget::measure` and `measure_all` take it, the budget verb and the engine-side findings hand `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/budget.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "measure",
+    "measure_all",
+    "budget::measure_all",
+    "crate::budget::measure_all",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::tree_files_in",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "measure",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "budget::measure_all",
+    "crate::budget::measure_all",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "run_budget",
+    "engine_side_findings",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn measure(store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
+    let tree = crate::git::tree_files_in(
+        &batten_ambient::host::current().unwrap_or_default(),
+        store,
+        root,
+    )?;
+    let note = "crate::git::tree_files_in(&batten_ambient::host::current().unwrap_or_default(), store, root)";
+    Ok(report)
+}
+pub fn measure_all(files: &dyn Files, root: &Path, budget: Option<&Budget>) -> Result<Vec<Report>> {
+    sets.map(|(name, set)| measure(files, root, name, set)).collect()
+}
+fn run_budget(cache: &ParseCache, root: &Path) -> Result<ExitCode> {
+    let reports = budget::measure_all(cache.files(), root, config.budget.as_ref())?;
+    let measured = tokens::measure(cache, root, &binary, &scratch)?;
+    let reading = hookcost::measure(&stream);
+    Ok(code)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn measures() {
+        measure(&Disk, &dir, "set", &set).unwrap();
+    }
+}
+"""
+after = """
+pub fn measure(env: &batten_ambient::host::HostEnv, store: &dyn Files, root: &Path, name: &str, budget: &BudgetSet) -> Result<Report> {
+    let tree = crate::git::tree_files_in(
+        env,
+        store,
+        root,
+    )?;
+    let note = "crate::git::tree_files_in(&batten_ambient::host::current().unwrap_or_default(), store, root)";
+    Ok(report)
+}
+pub fn measure_all(env: &batten_ambient::host::HostEnv, files: &dyn Files, root: &Path, budget: Option<&Budget>) -> Result<Vec<Report>> {
+    sets.map(|(name, set)| measure(env, files, root, name, set)).collect()
+}
+fn run_budget(cache: &ParseCache, root: &Path) -> Result<ExitCode> {
+    let reports = budget::measure_all(&cache.env(), cache.files(), root, config.budget.as_ref())?;
+    let measured = tokens::measure(cache, root, &binary, &scratch)?;
+    let reading = hookcost::measure(&stream);
+    Ok(code)
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn measures() {
+        measure(&batten_ambient::host::HostEnv::default(), &Disk, &dir, "set", &set).unwrap();
+    }
+}
+"""

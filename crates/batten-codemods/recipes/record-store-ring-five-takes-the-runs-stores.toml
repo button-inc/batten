@@ -1,0 +1,72 @@
+requires = "^1.16"
+summary = "the claim token's and the sweep's callers take where the run keeps its unit stores (AU31); a caller holding the run's parse cache hands its stores"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "carried_ids",
+    "filed_records_digest",
+    "promote",
+    "crate::mutate::resume::promote",
+    "seed_step_passes",
+    "run_case",
+    "batten::mutate::resume::run_case",
+    "append_lap",
+    "crate::recorder::append_lap",
+    "recorder_records",
+    "crate::recorder::recorder_records",
+    "append_all",
+    "crate::recorder::append_all",
+    "recorder_blocked",
+    "crate::recorder::recorder_blocked",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "run_claim_adopt",
+    "crate::step::answer_no_files",
+    "claim::claimed_token",
+    "crate::claim::claimed_token",
+    "promote_pending",
+    "receipted",
+    "measure",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "claim_check_on",
+    "run",
+    "run_node_in_process",
+    "filed_rows_rung",
+    "filed_here_rows",
+    "claimed_fork_point",
+    "select",
+    "pair",
+    "for_checkout",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn recorder_blocked(files: &dyn Files, root: &Path) -> bool {
+    crate::claim::claimed_token(stores, files, root, "b").is_some()
+}
+fn for_checkout(cache: &ParseCache, root: &Path) -> bool {
+    let note = "recorder_blocked(files, root)"; // a decoy in a string
+    crate::claim::claimed_token(stores, cache.files(), root, "b").is_some()
+        && recorder_blocked(cache.files(), root)
+}
+fn other(files: &dyn Files, root: &Path) -> bool {
+    hook::recorder_blocked(files, root) // a longer path names another function
+}
+"""
+after = """
+fn recorder_blocked(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> bool {
+    crate::claim::claimed_token(stores, files, root, "b").is_some()
+}
+fn for_checkout(cache: &ParseCache, root: &Path) -> bool {
+    let note = "recorder_blocked(files, root)"; // a decoy in a string
+    crate::claim::claimed_token(cache.stores(), cache.files(), root, "b").is_some()
+        && recorder_blocked(stores, cache.files(), root)
+}
+fn other(files: &dyn Files, root: &Path) -> bool {
+    hook::recorder_blocked(files, root) // a longer path names another function
+}
+"""

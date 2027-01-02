@@ -1,0 +1,33 @@
+requires = "^1.23"
+summary = "The filesystem seam names neither implementation: the disk and the in-memory double are modules of their own above it (CLOUD-2904 AU31)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/", "fuzz/"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "batten::fsio::files::Disk", to = "batten::fsio::disk::Disk" },
+  { primitive = "rewrite-token-paths", from = "batten::fsio::files::Memory", to = "batten::fsio::memory::Memory" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Disk", to = "crate::fsio::disk::Disk" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::files::Memory", to = "crate::fsio::memory::Memory" },
+  { primitive = "rewrite-token-paths", from = "batten_fsio::files::Disk", to = "batten_fsio::disk::Disk" },
+  { primitive = "rewrite-token-paths", from = "batten_fsio::files::Memory", to = "batten_fsio::memory::Memory" },
+  { primitive = "rewrite-token-paths", from = "fsio::files::Disk", to = "fsio::disk::Disk" },
+  { primitive = "rewrite-token-paths", from = "fsio::files::Memory", to = "fsio::memory::Memory" },
+]
+
+[[fixtures]]
+before = """
+struct Run { files: crate::fsio::files::Memory }
+fn a() {
+    let disk: &dyn crate::fsio::files::Files = &crate::fsio::files::Disk;
+    assert!(held(&batten::fsio::files::Memory::new()), "crate::fsio::files::Memory");
+    let _ = other::fsio::files::Disk; // crate::fsio::files::Disk
+}
+"""
+after = """
+struct Run { files: crate::fsio::memory::Memory }
+fn a() {
+    let disk: &dyn crate::fsio::files::Files = &crate::fsio::disk::Disk;
+    assert!(held(&batten::fsio::memory::Memory::new()), "crate::fsio::files::Memory");
+    let _ = other::fsio::files::Disk; // crate::fsio::files::Disk
+}
+"""

@@ -136,7 +136,7 @@ merged_ids := {
 # document where it does not is `WiringFile`'s own Key/Whole split, and a module
 # that only read `.hooks` would be silently clean over every hooks-only host.
 event_map(doc) := m if {
-	m := doc.hooks
+	m = doc.hooks
 } else := doc
 
 # Every command registered on a committed surface, with the file it is in.
@@ -150,7 +150,7 @@ commands contains {"path": path, "command": command} if {
 	some _, entries in event_map(input.tree.documents[path])
 	some entry in entries
 	some hook in entry.hooks
-	command := hook.command
+	command = hook.command
 }
 
 # Every command on a MERGED surface, reduced to its BASENAME.
@@ -164,7 +164,7 @@ merged_commands contains basename(command) if {
 	some _, entries in event_map(input.tree.external[id])
 	some entry in entries
 	some hook in entry.hooks
-	command := hook.command
+	command = hook.command
 }
 
 basename(command) := parts[count(parts) - 1] if {
@@ -201,7 +201,7 @@ violation contains {
 strays_in(path) := {command |
 	some entry in commands
 	entry.path == path
-	command := entry.command
+	command = entry.command
 	stray(command)
 }
 
@@ -469,11 +469,11 @@ test_a_tree_with_no_wiring_surface_is_clean if {
 	count(violation) == 0 with input as {"tree": {"documents": {}}}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/harness_wiring.rs
-#MUTANT stray-unread|s@^\tnot contains(command, mediator)$@\tfalse@|a_committed_sibling_beside_the_mediator_is_refused
+#MUTANT-SUITE policy:policy/harness-wiring.rego
+#MUTANT stray-unread|s@^\tnot contains(command, mediator)$@\tfalse@|test_a_sibling_beside_the_mediator_is_refused
 # CLOUD-1815's own falsifier, and it reinstates exactly the defect that shipped:
 # the surface name is in scope and the finding emits a bare count instead. The
 # case it names asserts the PATH, so it reddens; a case asserting only that a
 # finding fired would survive this, which is why that assertion was tightened
 # rather than added to.
-#MUTANT unread-unnamed|s@^\t"subjects": \[{"path": path}\],$@\t"subjects": [{"count": count(unreadable)}],@|a_committed_surface_that_will_not_parse_is_reported
+#MUTANT unread-unnamed|s@^\t"subjects": \[{"path": path}\],$@\t"subjects": [{"count": count(unreadable)}],@|test_a_merged_surface_that_will_not_parse_is_reported_too

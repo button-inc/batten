@@ -1,0 +1,51 @@
+requires = "^1.15"
+summary = "every or-pattern that decides `Fact::Lines` decides `Fact::Spills` the same way: the spill fact reads the same declared files (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten-facts/src/facts.rs"]
+steps = [
+  { primitive = "add-pattern-alternative", after = "Fact::Lines", add = "Fact::Spills" },
+]
+fixtures = [
+  { before = """
+// Fact::Tracked | Fact::Lines
+fn f(fact: Fact) -> bool {
+    let s = "Fact::Tracked | Fact::Lines";
+    match fact {
+        Fact::Lines => true,
+        Fact::Tracked
+        | Fact::Lines
+        | Fact::External => false,
+        Fact::Linesy | Fact::Keys => true,
+    }
+}
+""", after = """
+// Fact::Tracked | Fact::Lines
+fn f(fact: Fact) -> bool {
+    let s = "Fact::Tracked | Fact::Lines";
+    match fact {
+        Fact::Lines => true,
+        Fact::Tracked
+        | Fact::Lines | Fact::Spills
+        | Fact::External => false,
+        Fact::Linesy | Fact::Keys => true,
+    }
+}
+""" },
+  { before = """
+fn h(fact: Fact) -> bool {
+    match fact {
+        Fact::Stop | Fact::Lines | Fact::Spills => false,
+        Fact::Tracked | Fact::Lines => true,
+        _ => true,
+    }
+}
+""", after = """
+fn h(fact: Fact) -> bool {
+    match fact {
+        Fact::Stop | Fact::Lines | Fact::Spills => false,
+        Fact::Tracked | Fact::Lines => true,
+        _ => true,
+    }
+}
+""" },
+]

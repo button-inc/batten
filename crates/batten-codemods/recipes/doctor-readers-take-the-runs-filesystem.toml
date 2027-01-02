@@ -1,0 +1,65 @@
+requires = "^1.28"
+summary = "The disk readers of doctor.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/doctor.rs",
+  "crates/batten/tests/it/doctor_session.rs",
+]
+bases = [
+  { under = "crates/batten/src/doctor.rs", base = "" },
+  { under = "", base = "doctor::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "batten::doctor::has_session_start_reader",
+    "{base}build_is_behind_source",
+    "{base}has_session_start_reader",
+    "{base}minted",
+    "{base}newest_source_under",
+    "{base}provided_by_pin",
+    "{base}record_is_absent",
+    "{base}residue",
+    "{base}rustup_target",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "batten::doctor::has_session_start_reader",
+    "{base}build_is_behind_source",
+    "{base}has_session_start_reader",
+    "{base}minted",
+    "{base}newest_source_under",
+    "{base}provided_by_pin",
+    "{base}record_is_absent",
+    "{base}residue",
+    "{base}rustup_target",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "command_program_resolves",
+    "diagnose",
+    "diagnose_mediator",
+    "install_target",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}newest_source_under",
+    "{base}residue",
+  ] },
+]
+fixtures = [
+  { before = """
+fn build_is_behind_source(root: &Path) {
+    let s = "build_is_behind_source(root)";
+    build_is_behind_source(root);
+    other::build_is_behind_source(root);
+}
+""", after = """
+fn build_is_behind_source(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "build_is_behind_source(root)";
+    build_is_behind_source(files, root);
+    other::build_is_behind_source(root);
+}
+""" },
+]

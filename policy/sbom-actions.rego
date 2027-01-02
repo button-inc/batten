@@ -17,10 +17,10 @@
 # Comments and blank lines are skipped by shape. Pointer-only: the table's path
 # and the row's line, never a repository name.
 #
-#MUTANT-SUITE crates/batten/tests/it/sbom_producer.rs
-#MUTANT short-row-accepted|s@^\tcount(fields) < 3$@\tfalse@|a_table_row_with_fewer_than_three_fields_is_refused
-#MUTANT unpinned-key-accepted|s@^\tnot pinned_key(key)$@\tfalse@|a_key_whose_pin_is_short_of_40_hex_is_refused_too
-#MUTANT comments-read-as-rows|s@^\tnot skipped(line)$@\ttrue@|comments_and_blank_lines_in_the_table_are_skipped_by_shape
+#MUTANT-SUITE policy:policy/sbom-actions.rego
+#MUTANT short-row-accepted|s@^\tcount(fields) < 3$@\tfalse@|test_a_short_row_is_broken
+#MUTANT unpinned-key-accepted|s@^\tnot pinned_key(key)$@\tfalse@|test_a_short_pin_is_loose
+#MUTANT comments-read-as-rows|s@^\tnot skipped(line)$@\ttrue@|test_comments_and_blanks_are_skipped
 
 # METADATA
 # description: |
@@ -70,7 +70,7 @@ violation contains {
 } if {
 	some [number, fields] in rows
 	count(fields) >= 3
-	key := fields[0]
+	key = fields[0]
 	not pinned_key(key)
 }
 

@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+ --> tests/compile_fail/a_state_root_judged_as_a_worktree.rs
+  |
+  |         judged(&state);
+  |         ------ ^^^^^^ expected `&WorktreeRoot`, found `&StateRoot`
+  |         |
+  |         arguments to this function are incorrect
+  |
+  = note: expected reference `&batten_core::git::WorktreeRoot`
+             found reference `&batten_core::git::StateRoot`
+note: function defined here
+ --> tests/compile_fail/a_state_root_judged_as_a_worktree.rs
+  |
+  | fn judged(_: &batten_core::git::WorktreeRoot) {}
+  |    ^^^^^^ ----------------------------------

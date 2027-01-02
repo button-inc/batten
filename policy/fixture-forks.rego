@@ -47,9 +47,9 @@
 # the one surviving `git init` LIVES — it builds the template every other fixture
 # copies — so a rule refusing it would refuse the mechanism it exists to protect.
 # That is an exemption by path and it is stated rather than implied.
-#MUTANT-SUITE crates/batten/tests/it/fixture_forks.rs
-#MUTANT added-init-unread|s@^\tsome index, line in input.tree.lines\[path\]$@\tsome index, line in []@|an_added_fixture_that_forks_git_init_is_refused
-#MUTANT harness-exemption-may-widen|s@^\tnot exempt_path(path)$@\ttrue@|the_harness_module_may_still_build_the_template
+#MUTANT-SUITE policy:policy/fixture-forks.rego
+#MUTANT added-init-unread|s@^\tsome index, line in input.tree.lines\[path\]$@\tsome index, line in []@|test_an_added_fixture_that_forks_git_init_is_refused
+#MUTANT harness-exemption-may-widen|s@^\tnot exempt_path(path)$@\ttrue@|test_the_harness_module_may_still_build_the_template
 #
 # THE FIRST MUTATION EMPTIES THE LINE WALK rather than negating the pattern
 # match, and that is the discriminating choice: negating the match would also be
@@ -96,7 +96,7 @@ rules contains "test add duplicate"
 # the same fact, in this same branch, and this module was written beside it
 # without reading it.
 delta := d if {
-	d := input.tree["base-delta"]
+	d = input.tree["base-delta"]
 	is_object(d)
 }
 
@@ -165,7 +165,7 @@ forks_at_base(path) := count([index |
 # Undefined where the delta carries no base side for `path`, which is what makes
 # the arm above undefined too rather than vacuously zero.
 base_lines(path) := lines if {
-	lines := delta["base-lines"][path]
+	lines = delta["base-lines"][path]
 }
 
 # AN ADDED FIXTURE THAT FORKS. Every matching line is new by construction — the

@@ -45,12 +45,11 @@
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
-/// The rules file the doctrine binds in.
-const RULES: &str = "rules/toolchain.md";
+/// The rules part the doctrine binds in: `rules/toolchain.md` is an index of
+/// parts, and this one governs `mise-tasks/` and the bats suites.
+const RULES: &str = "rules/toolchain/shell-gates.md";
 
 /// The always-loaded file whose index has to route a reader to [`RULES`].
 ///
@@ -60,8 +59,8 @@ const INDEX: &str = "AGENTS.md";
 /// The module that decides, which the prose must cite rather than restate.
 const MODULE: &str = "policy/shell-retirement.rego";
 
-/// The rules file the `$MUTANT_GATES` clause lives in.
-const MODULE_RULES: &str = "rules/policy-modules.md";
+/// The rules part the `$MUTANT_GATES` clause lives in.
+const MODULE_RULES: &str = "rules/policy-tests.md";
 
 /// The two classifying rules whose asymmetry is the trap.
 ///
@@ -71,7 +70,7 @@ const MODULE_RULES: &str = "rules/policy-modules.md";
 const CLASSIFIERS: &[&str] = &["governed_at_head", "governed_when_deleted"];
 
 fn rules_text() -> String {
-    fs::read_to_string(at_root(RULES)).expect("`rules/toolchain.md` is committed")
+    batten::fsio::stream::source_text(at_root(RULES)).expect("the shell-gates rules are committed")
 }
 
 #[test]
@@ -110,7 +109,8 @@ fn the_rules_name_the_module_and_the_verdict_that_decide() {
 #[test]
 fn the_rules_carry_the_edit_versus_deletion_asymmetry() {
     let text = rules_text();
-    let module = fs::read_to_string(at_root(MODULE)).expect("the module is committed");
+    let module =
+        batten::fsio::stream::source_text(at_root(MODULE)).expect("the module is committed");
     for classifier in CLASSIFIERS {
         assert!(
             text.contains(classifier),
@@ -125,8 +125,7 @@ fn the_rules_carry_the_edit_versus_deletion_asymmetry() {
         );
     }
     assert!(
-        text.contains("ungoverned\nfor edits and governed for deletion")
-            || text.contains("ungoverned for edits and governed for deletion"),
+        squashed(&text).contains("ungoverned for edits and governed for deletion"),
         "{RULES} must state the consequence and not only the two sets: a nested or \
          extensionless program under `mise-tasks/` is ungoverned for edits and \
          governed for deletion, which is the case a reader gets wrong"
@@ -183,7 +182,9 @@ fn the_rules_name_the_three_homes_and_the_module_admits_them() {
         );
     }
 
-    let module = squashed(&fs::read_to_string(at_root(MODULE)).expect("the module is committed"));
+    let module = squashed(
+        &batten::fsio::stream::source_text(at_root(MODULE)).expect("the module is committed"),
+    );
     assert_eq!(
         module.matches("has_policy_surface(path) if {").count(),
         3,
@@ -223,7 +224,9 @@ fn the_rules_name_the_successor_kind_field_and_the_module_admits_it() {
         );
     }
 
-    let module = squashed(&fs::read_to_string(at_root(MODULE)).expect("the module is committed"));
+    let module = squashed(
+        &batten::fsio::stream::source_text(at_root(MODULE)).expect("the module is committed"),
+    );
     assert!(
         module.contains("shell port unnamed"),
         "{MODULE} must still raise the token {RULES} tells the author about"
@@ -247,7 +250,7 @@ fn squashed(text: &str) -> String {
 /// the moment the mistake is available to them.
 #[test]
 fn the_rules_name_the_wrong_conclusion_the_gap_produced() {
-    let text = rules_text();
+    let text = squashed(&rules_text());
     assert!(
         text.contains("has not found a blocked row"),
         "{RULES} must still say that a plan naming an edit to a governed program \
@@ -265,20 +268,29 @@ fn the_rules_name_the_wrong_conclusion_the_gap_produced() {
 /// was just retired.
 #[test]
 fn the_module_rules_scope_the_mutant_gates_clause_to_a_gate_that_stays() {
-    let text =
-        fs::read_to_string(at_root(MODULE_RULES)).expect("`rules/policy-modules.md` is committed");
+    // The clause no longer demands a `tests/<gate>.bats` suite at all (CLOUD-1267):
+    // a module names the Rust case its mutations must redden. So the rule a
+    // retirement could misread is gone, and this holds it gone.
+    let text = squashed(
+        &batten::fsio::stream::source_text(at_root(MODULE_RULES))
+            .expect("the policy test rules are committed"),
+    );
     assert!(
-        text.contains("remains registered"),
-        "{MODULE_RULES} must scope the `$MUTANT_GATES` / `tests/<gate>.bats` \
-         requirement to a gate that REMAINS registered; unscoped it reads as \
-         unconditional, and was read that way as a direct conflict with the rule \
-         that refuses adding a bats suite"
+        text.contains("$MUTANT_GATES") && text.contains("#MUTANT-SUITE crates/batten/tests/"),
+        "{MODULE_RULES} must say that `$MUTANT_GATES` names a Rust suite through \
+         `#MUTANT-SUITE`"
+    );
+    assert!(
+        !text.contains("tests/<gate>.bats"),
+        "{MODULE_RULES} must not demand a `tests/<gate>.bats` suite: read as \
+         unconditional it conflicts with the rule that refuses adding a bats suite"
     );
 }
 
 #[test]
 fn the_index_routes_a_reader_to_the_rules_with_the_warning_in_the_cell() {
-    let index = fs::read_to_string(at_root(INDEX)).expect("`AGENTS.md` is committed");
+    let index =
+        batten::fsio::stream::source_text(at_root(INDEX)).expect("`AGENTS.md` is committed");
     let row = index
         .lines()
         .find(|line| line.starts_with('|') && line.contains("toolchain.md"))

@@ -1,0 +1,40 @@
+requires = "^1.19"
+summary = "The session a call declares is read from the run's environment (CLOUD-2904 AU30): `session::declared` takes it and reads `env.var`"
+edition = "2024"
+roots = ["crates/batten/src/session.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "declared",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::host::var",
+  ], to = "env.var", within = [
+    "declared",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn declared() -> Option<Declared> {
+    let note = "batten_ambient::host::var(name)";
+    declared_with_env(&|name| batten_ambient::host::var(name))
+}
+
+fn other() -> Option<String> {
+    let kept = batten_ambient::host::var("HOME");
+    let shaped = shape::declared();
+    kept
+}
+"""
+after = """
+pub fn declared(env: &batten_ambient::host::HostEnv) -> Option<Declared> {
+    let note = "batten_ambient::host::var(name)";
+    declared_with_env(&|name| env.var(name))
+}
+
+fn other() -> Option<String> {
+    let kept = batten_ambient::host::var("HOME");
+    let shaped = shape::declared();
+    kept
+}
+"""

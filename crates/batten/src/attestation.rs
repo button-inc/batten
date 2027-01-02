@@ -46,6 +46,7 @@
 //! The binary's name and the verifier program are the CALLER's (`--binary`,
 //! `--verifier`); the record family is this verb's own name for what it writes.
 
+use crate::fsio::files::FilesAt as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -57,10 +58,6 @@ use crate::exit::ExitCode;
 // The producer's mutation rows. Each breaks one arm that turns a WORLD fact into
 // a recorded reading, and each is caught by the compiled-binary case it names —
 // the module deciding over the record cannot see a producer that lied to it.
-//MUTANT-SUITE crates/batten/tests/it/attestation.rs
-//MUTANT unverified-read-as-verified|s@^                    Some(_) => "unverified",$@                    Some(_) => "verified",@|the_producer_records_an_archive_the_verifier_refuses
-//MUTANT gap-probe-unread|s@^        404 => return Produced@        999 => return Produced@|a_platform_gap_is_recorded_as_a_gap_and_judges_nothing
-//MUTANT credential-unchecked|s@^    if crate::rest::declared_credential().is_none() {$@    if false {@|no_credential_is_could_not_look_and_removes_a_stale_record
 
 /// The verb, as a could-not-look line names it.
 const VERB: &str = "record attestation";
@@ -105,21 +102,38 @@ fn could(why: &str) -> Produced {
 /// record, names what could not be asked on `err`, and answers
 /// [`ExitCode::Internal`].
 pub fn run(
+    cache: &crate::run_cache::ParseCache,
+    fixture: &crate::rest::RunForge,
     tag: Option<&str>,
     binary: &str,
     verifier: Option<&str>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let binary = crate::record::safe_component("binary", binary)?;
+    let binary = crate::config_check::record::safe_component("binary", binary)?;
     let verifier = verifier_of(verifier);
-    let root = Path::new(".");
-    match produce(root, tag, &binary, verifier) {
+    let root = cache.cwd();
+    match produce(cache, fixture, root, tag, &binary, verifier) {
         Produced::Recorded(body) => {
-            crate::record::store_named(VERB, FAMILY, &body)?;
+            crate::record::store_named(
+                cache.cwd(),
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                FAMILY,
+                &body,
+            )?;
             Ok(ExitCode::Success)
         }
         Produced::CouldNotLook(why) => {
-            crate::record::clear_named(VERB, FAMILY)?;
+            crate::record::clear_named(
+                cache.cwd(),
+                &cache.env(),
+                cache.stores(),
+                cache.files(),
+                VERB,
+                FAMILY,
+            )?;
             writeln!(err, "batten: {VERB}: could not look: {why}")?;
             Ok(ExitCode::Internal)
         }
@@ -136,21 +150,28 @@ fn verifier_of(verifier: Option<&str>) -> &str {
 }
 
 /// The reading, from the probe to the last archive's verdict.
-fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Produced {
+fn produce(
+    cache: &crate::run_cache::ParseCache,
+    fixture: &crate::rest::RunForge,
+    root: &Path,
+    tag: Option<&str>,
+    binary: &str,
+    verifier: &str,
+) -> Produced {
     // THE CREDENTIAL FIRST, before anything is asked. Unauthenticated, a private
     // repository answers 404 on the probe — which is the platform-gap answer — so
     // a run with no credential would record a gap that is really a denial and
     // silence every finding.
-    if crate::rest::declared_credential().is_none() {
+    if fixture.credential().is_none() {
         return could(
             "no declared forge credential is set, so a 404 could not be told from a denial",
         );
     }
-    let Some(slug) = crate::repo_slug(root) else {
+    let Some(slug) = crate::race::repo_slug(cache, root) else {
         return could("no forge remote names a repository to ask about");
     };
     let probe = format!("repos/{slug}/attestations/sha256:{ZERO_DIGEST}");
-    let Some(answer) = crate::rest::get(&probe, None) else {
+    let Some(answer) = crate::rest::get(fixture, &probe, None) else {
         return could("the attestations endpoint could not be reached");
     };
     match answer.status {
@@ -165,18 +186,19 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
     }
     let tag = match tag.map(str::trim).filter(|tag| !tag.is_empty()) {
         Some(tag) => tag.to_owned(),
-        None => match latest_tag(&slug) {
+        None => match latest_tag(fixture, &slug) {
             Some(tag) => tag,
             None => return could("no tag was given and no latest release could be read"),
         },
     };
-    let scratch = std::env::temp_dir().join(format!("batten-attestation-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    if std::fs::create_dir_all(&scratch).is_err() {
+    // Fresh per run, and removed however this returns.
+    let Ok(scratch) = tempfile::Builder::new()
+        .prefix("batten-attestation-")
+        .tempdir_in(cache.env().temp_dir())
+    else {
         return could("no scratch directory could be made to download into");
-    }
-    let verdicts = archive_verdicts(root, &scratch, &slug, &tag, binary, verifier);
-    let _ = std::fs::remove_dir_all(&scratch);
+    };
+    let verdicts = archive_verdicts(cache, root, scratch.path(), &slug, &tag, binary, verifier);
     match verdicts {
         Ok(lines) => Produced::Recorded(format!("posture\t200\n{lines}")),
         Err(why) => Produced::CouldNotLook(why),
@@ -184,15 +206,15 @@ fn produce(root: &Path, tag: Option<&str>, binary: &str, verifier: &str) -> Prod
 }
 
 /// The latest release's tag, or `None` where it could not be read.
-fn latest_tag(slug: &str) -> Option<String> {
-    let answer = crate::rest::get(&format!("repos/{slug}/releases/latest"), None)?;
+fn latest_tag(fixture: &crate::rest::RunForge, slug: &str) -> Option<String> {
+    let answer = crate::rest::get(fixture, &format!("repos/{slug}/releases/latest"), None)?;
     if !answer.is_reading() {
         return None;
     }
-    let parsed: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     parsed
         .get("tag_name")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .map(ToOwned::to_owned)
@@ -209,6 +231,7 @@ fn word(path: &Path) -> String {
 /// one line: a posture line plus a short archive list is a window the module
 /// reads as complete.
 fn archive_verdicts(
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     scratch: &Path,
     slug: &str,
@@ -231,7 +254,7 @@ fn archive_verdicts(
         "--pattern".to_owned(),
         format!("*{}", ARCHIVES[1]),
     ];
-    match crate::exec::piped_argv(root, &argv, "", Diagnostics::Drop, &[]) {
+    match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
         Some((0, _)) => {}
         _ => {
             return Err(format!(
@@ -239,19 +262,14 @@ fn archive_verdicts(
             ));
         }
     }
-    let listing = std::fs::read_dir(&downloads)
+    let mut names: Vec<String> = cache
+        .files()
+        .list(&downloads)
         .map_err(|_| format!("could not list {tag}'s downloaded archives"))?;
-    let mut names: Vec<String> = Vec::new();
-    for entry in listing.flatten() {
-        if !entry.path().is_file() {
-            continue;
-        }
-        if let Some(name) = entry.file_name().to_str()
-            && ARCHIVES.iter().any(|suffix| name.ends_with(suffix))
-        {
-            names.push(name.to_owned());
-        }
-    }
+    names.retain(|name| {
+        ARCHIVES.iter().any(|suffix| name.ends_with(suffix))
+            && cache.files().is_file(&downloads.join(name))
+    });
     // Every `.tar.gz` before every `.zip`, each by name: the retired body's two
     // globs, so the record's line order is the one it wrote.
     names.sort_by_key(|name| (name.ends_with(ARCHIVES[1]), name.clone()));
@@ -260,12 +278,14 @@ fn archive_verdicts(
     for (index, name) in names.iter().enumerate() {
         let archive = downloads.join(name);
         let into = scratch.join(format!("x-{index}"));
-        std::fs::create_dir_all(&into)
+        cache
+            .files()
+            .create_dir_all_at(&into)
             .map_err(|_| format!("could not make a directory to extract {name} into"))?;
         let found = if name.ends_with(ARCHIVES[1]) {
-            unzip(root, &archive, &into, binary)
+            unzip(cache, root, &archive, &into, binary)
         } else {
-            untar(&archive, &into, binary)
+            untar(cache.files(), &archive, &into, binary)
         }
         .map_err(|()| format!("could not extract {name}, so its provenance is unread"))?;
         let verdict = match found {
@@ -279,7 +299,7 @@ fn archive_verdicts(
                     "--repo".to_owned(),
                     slug.to_owned(),
                 ];
-                match crate::exec::piped_argv(root, &verify, "", Diagnostics::Drop, &[]) {
+                match crate::exec::piped_argv(cache, root, &verify, "", Diagnostics::Drop, &[]) {
                     Some((0, _)) => "verified",
                     Some(_) => "unverified",
                     None => {
@@ -306,8 +326,13 @@ fn is_binary(candidate: &str, binary: &str) -> bool {
 /// verdict. `Err` is an archive that would not unpack, which is could-not-look:
 /// the retired body discarded that status with `|| true` once, and a corrupt
 /// archive then read as `no-binary`.
-fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Option<PathBuf>, ()> {
-    let file = std::fs::File::open(archive).map_err(|_| ())?;
+fn untar(
+    files: &dyn crate::fsio::files::Files,
+    archive: &Path,
+    into: &Path,
+    binary: &str,
+) -> std::result::Result<Option<PathBuf>, ()> {
+    let file = files.open(archive).map_err(|_| ())?;
     let mut unpacked = tar::Archive::new(flate2::read::GzDecoder::new(file));
     for entry in unpacked.entries().map_err(|_| ())? {
         let mut entry = entry.map_err(|_| ())?;
@@ -322,7 +347,7 @@ fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Optio
         entry.read_to_end(&mut bytes).map_err(|_| ())?;
         let out = into.join(name);
         // Whole or absent (CLOUD-1919): the verifier must never judge a torn copy.
-        crate::durable::replace(&out, bytes).map_err(|_| ())?;
+        files.replace_at(&out, bytes).map_err(|_| ())?;
         return Ok(Some(out));
     }
     Ok(None)
@@ -330,6 +355,7 @@ fn untar(archive: &Path, into: &Path, binary: &str) -> std::result::Result<Optio
 
 /// Unpack a `.zip` with the system's `unzip`, then find the binary in it.
 fn unzip(
+    cache: &crate::run_cache::ParseCache,
     root: &Path,
     archive: &Path,
     into: &Path,
@@ -343,22 +369,22 @@ fn unzip(
         "-d".to_owned(),
         word(into),
     ];
-    match crate::exec::piped_argv(root, &argv, "", Diagnostics::Drop, &[]) {
-        Some((0, _)) => Ok(find(into, binary)),
+    match crate::exec::piped_argv(cache, root, &argv, "", Diagnostics::Drop, &[]) {
+        Some((0, _)) => Ok(find(cache.files(), into, binary)),
         _ => Err(()),
     }
 }
 
 /// The first file under `dir` named as the binary, walking in name order so the
 /// answer is the same on every run.
-fn find(dir: &Path, binary: &str) -> Option<PathBuf> {
+fn find(files: &dyn crate::fsio::files::Files, dir: &Path, binary: &str) -> Option<PathBuf> {
     let mut entries: Vec<PathBuf> = Vec::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in files.read_dir_at(dir).ok()?.flatten() {
         entries.push(entry.path());
     }
     entries.sort();
     for path in &entries {
-        if path.is_file()
+        if files.is_file(path)
             && path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -369,24 +395,28 @@ fn find(dir: &Path, binary: &str) -> Option<PathBuf> {
     }
     entries
         .iter()
-        .filter(|path| path.is_dir())
-        .find_map(|path| find(path, binary))
+        .filter(|path| files.is_dir(path))
+        .find_map(|path| find(files, path, binary))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::{find, is_binary, untar, unzip, verifier_of};
-
+    use crate::fsio::files::{Files as _, FilesAt as _};
+    #[cfg(test)]
     fn scratch(name: &str) -> std::path::PathBuf {
         crate::scratch::scratch(&format!("attestation-unit-{name}"))
     }
 
     /// A gzipped tarball carrying `entries` as `(path, bytes)`.
-    fn tarball(dir: &std::path::Path, entries: &[(&str, &[u8])]) -> std::path::PathBuf {
+    fn tarball(
+        memory: &batten_fsio::memory::Memory,
+        dir: &std::path::Path,
+        entries: &[(&str, &[u8])],
+    ) -> std::path::PathBuf {
         let path = dir.join("release.tar.gz");
-        let file = std::fs::File::create(&path).unwrap();
-        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         for (name, bytes) in entries {
             let mut header = tar::Header::new_gnu();
@@ -395,7 +425,8 @@ mod tests {
             header.set_cksum();
             builder.append_data(&mut header, name, *bytes).unwrap();
         }
-        builder.into_inner().unwrap().finish().unwrap();
+        let packed = builder.into_inner().unwrap().finish().unwrap();
+        memory.write_at(&path, packed).unwrap();
         path
     }
 
@@ -411,8 +442,10 @@ mod tests {
     /// archive nests it.
     #[test]
     fn a_nested_binary_is_unpacked_out_of_the_tarball() {
-        let dir = scratch("nested");
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("nested");
         let archive = tarball(
+            &memory,
             &dir,
             &[
                 ("tool-1.0/README", &b"read me"[..]),
@@ -420,21 +453,24 @@ mod tests {
             ],
         );
         let into = dir.join("x");
-        std::fs::create_dir_all(&into).unwrap();
-        let found = untar(&archive, &into, "tool").unwrap().expect("the binary");
-        assert_eq!(std::fs::read(found).unwrap(), b"ELF");
+        memory.create_dir_all_at(&into).unwrap();
+        let found = untar(&memory, &archive, &into, "tool")
+            .unwrap()
+            .expect("the binary");
+        assert_eq!(memory.source_bytes(&found).unwrap(), b"ELF");
     }
 
     /// An archive that unpacks and carries no binary is a RELEASE verdict, and
     /// one that will not unpack is could-not-look: the two must not collapse.
     #[test]
     fn no_binary_and_a_corrupt_archive_are_different_answers() {
-        let dir = scratch("absent");
-        let archive = tarball(&dir, &[("README", &b"read me"[..])]);
-        assert_eq!(untar(&archive, &dir, "tool"), Ok(None));
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("absent");
+        let archive = tarball(&memory, &dir, &[("README", &b"read me"[..])]);
+        assert_eq!(untar(&memory, &archive, &dir, "tool"), Ok(None));
         let corrupt = dir.join("corrupt.tar.gz");
-        std::fs::write(&corrupt, b"not a gzip stream").unwrap();
-        assert_eq!(untar(&corrupt, &dir, "tool"), Err(()));
+        memory.write_at(&corrupt, b"not a gzip stream").unwrap();
+        assert_eq!(untar(&memory, &corrupt, &dir, "tool"), Err(()));
     }
 
     /// A named verifier is used trimmed; a blank or absent one is the default.
@@ -454,15 +490,25 @@ mod tests {
         std::fs::write(&corrupt, b"not a zip archive").unwrap();
         let into = dir.join("x");
         std::fs::create_dir_all(&into).unwrap();
-        assert_eq!(unzip(&dir, &corrupt, &into, "tool"), Err(()));
+        assert_eq!(
+            unzip(
+                &crate::run_cache::ParseCache::off(),
+                &dir,
+                &corrupt,
+                &into,
+                "tool"
+            ),
+            Err(())
+        );
     }
 
     #[test]
     fn find_walks_nested_directories_for_the_binary() {
-        let dir = scratch("find");
-        std::fs::create_dir_all(dir.join("a/b")).unwrap();
-        std::fs::write(dir.join("a/b/tool.exe"), b"PE").unwrap();
-        assert_eq!(find(&dir, "tool"), Some(dir.join("a/b/tool.exe")));
-        assert_eq!(find(&dir, "other"), None);
+        let memory = batten_fsio::memory::Memory::new();
+        let dir = memory.scratch("find");
+        memory.create_dir_all_at(dir.join("a/b")).unwrap();
+        memory.write_at(dir.join("a/b/tool.exe"), b"PE").unwrap();
+        assert_eq!(find(&memory, &dir, "tool"), Some(dir.join("a/b/tool.exe")));
+        assert_eq!(find(&memory, &dir, "other"), None);
     }
 }

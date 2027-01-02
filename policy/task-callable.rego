@@ -60,11 +60,11 @@
 # reads. `defined` below is a set of STRINGS for that reason, and it is why this
 # module can bind one at all.
 #
-#MUTANT-SUITE crates/batten/tests/it/task_callable.rs
-#MUTANT dangling-caller-passes|s@\tnot defined\[task\]@\tfalse@|a_workflow_step_naming_an_undefined_task_is_refused
-#MUTANT manifest-callers-unread|s@^\tsome key in {"depends", "depends_post"}$@\tsome key in set()@|a_depends_entry_naming_a_retired_file_task_is_refused
-#MUTANT hk-callers-unread|s@^\tcontains(line, "= \\"mise run ")$@\tfalse@|an_hk_step_naming_an_undefined_task_is_refused
-#MUTANT nested-task-unreachable|s@\tname := replace(rel, "/", ":")@\tname := rel@|a_task_backed_by_a_nested_program_resolves
+#MUTANT-SUITE policy:policy/task-callable.rego
+#MUTANT dangling-caller-passes|s@\tnot defined\[task\]@\tfalse@|test_a_workflow_step_naming_an_undefined_task_is_refused
+#MUTANT manifest-callers-unread|s@^\tsome key in {"depends", "depends_post"}$@\tsome key in set()@|test_a_manifest_caller_naming_an_undefined_task_is_refused
+#MUTANT hk-callers-unread|s@^\tcontains(line, "= \\"mise run ")$@\tfalse@|test_an_hk_step_naming_an_undefined_task_is_refused
+#MUTANT nested-task-unreachable|s@\tname := replace(rel, "/", ":")@\tname := rel@|test_a_task_backed_by_a_nested_program_resolves
 
 # METADATA
 # description: |
@@ -132,7 +132,7 @@ defined contains stem if {
 	rel := substring(path, count("mise-tasks/"), -1)
 	name := replace(rel, "/", ":")
 	contains(name, ".")
-	stem := split(name, ".")[0]
+	stem = split(name, ".")[0]
 }
 
 # ---------------------------------------------------------------------------
@@ -157,7 +157,7 @@ caller contains [path, task] if {
 	some name, _ in workflow[path].jobs
 	some step in workflow[path].jobs[name].steps
 	some fragment in regex.find_n(data.batten.patterns["mise-run-task"], step.run, -1)
-	task := split(fragment, " ")[2]
+	task = split(fragment, " ")[2]
 }
 
 # A `depends` / `depends_post` entry names one task, optionally followed by its
@@ -168,7 +168,7 @@ caller contains ["mise.toml", task] if {
 	is_array(body[key])
 	some entry in body[key]
 	is_string(entry)
-	task := split(trim_space(entry), " ")[0]
+	task = split(trim_space(entry), " ")[0]
 }
 
 # A `mise run <task>` inside another task's body. The parsed `run` scalar decides,
@@ -178,7 +178,7 @@ caller contains ["mise.toml", task] if {
 	some line in run_lines(body)
 	not commented(line)
 	some fragment in regex.find_n(data.batten.patterns["mise-run-task"], line, -1)
-	task := split(fragment, " ")[2]
+	task = split(fragment, " ")[2]
 }
 
 # `hk.pkl` is Pkl, which the boundary does not parse into a document, so it is
@@ -190,7 +190,7 @@ caller contains ["hk.pkl", task] if {
 	not commented(line)
 	contains(line, "= \"mise run ")
 	some fragment in regex.find_n(data.batten.patterns["mise-run-task"], line, -1)
-	task := split(fragment, " ")[2]
+	task = split(fragment, " ")[2]
 }
 
 run_lines(body) := split(body.run, "\n") if is_string(body.run)
@@ -259,7 +259,7 @@ violation contains {
 	some placement in task_line
 	placement[0] == path
 	placement[1] == task
-	number := placement[2]
+	number = placement[2]
 }
 
 # The path-only arm, for a caller the line index could not place.

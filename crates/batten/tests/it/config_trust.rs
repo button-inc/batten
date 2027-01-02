@@ -133,18 +133,18 @@ fn lowering_a_rules_severity_is_reported_and_still_judged_at_the_base_rank() {
     let repo = pr_fixture(
         "trust-severity-lowered",
         &format!("version = 1\n{}", rule("no-todo", "deny")),
-        &format!("version = 1\n{}", rule("no-todo", "warn")),
+        &format!("version = 1\n{}", rule("no-todo", "advise")),
         &[("lib.rs", "TODO\n")],
     );
     assert_eq!(
         run(&repo, &["check"]).status.code(),
         Some(0),
-        "a warn finding does not fail by itself — the bar the branch lowered to"
+        "an advise finding does not fail by itself — the bar the branch lowered to"
     );
     let output = run(&repo, &["check", "--config-from", "origin/main"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        stdout(&output).contains("batten.toml:rule[no-todo].severity deny→warn"),
+        stdout(&output).contains("batten.toml:rule[no-todo].severity deny→advise"),
         "got: {}",
         stdout(&output)
     );
@@ -285,11 +285,11 @@ fn a_reference_that_spells_an_option_is_refused_and_writes_nothing() {
     // clap as a value and skips that check entirely, which is the issue's "it
     // can be set without a command line at all". Testing only the flag would
     // have asserted clap's argument parsing and called it a trust boundary.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check"])
         .current_dir(&repo)
         .env("BATTEN_CONFIG_FROM", &reference)
-        .output()
+        .streamed_output()
         .expect("run batten");
     assert_eq!(output.status.code(), Some(1), "bad input, never a verdict");
     assert!(output.stdout.is_empty(), "stdout stays the answer channel");
@@ -329,13 +329,12 @@ fn a_ref_with_no_config_is_a_usage_error() {
     let repo = scratch("trust-ref-no-config");
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(&repo).expect("create fixture");
-    git_in(&repo, &["init", "-q"]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["config", "user.email", "t@example.com"]);
     git_in(&repo, &["config", "user.name", "t"]);
     fs::write(repo.join("README"), "no config here\n").expect("write file");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "before batten"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&repo, "before batten");
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", "HEAD");
     fs::write(repo.join("batten.toml"), "version = 1\n").expect("write config");
 
     let output = run(&repo, &["check", "--config-from", "origin/main"]);
@@ -433,11 +432,11 @@ fn the_env_form_selects_the_same_ref_as_the_flag() {
         "version = 1\n",
         &[("lib.rs", "TODO\n")],
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check"])
         .current_dir(&repo)
         .env("BATTEN_CONFIG_FROM", "origin/main")
-        .output()
+        .streamed_output()
         .expect("run batten");
     assert_eq!(
         output.status.code(),
@@ -458,8 +457,8 @@ fn json_carries_the_delta_and_is_byte_stable() {
     );
     let output = run(&repo, &["check", "--config-from", "origin/main", "--json"]);
     assert_eq!(output.status.code(), Some(0));
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert_eq!(report["config_delta"][0]["key"], "protected[a]");
     assert_eq!(report["config_delta"][0]["base"], "present");
     assert_eq!(report["config_delta"][0]["working"], "absent");
@@ -477,8 +476,8 @@ fn json_omits_the_delta_when_no_base_ref_was_named() {
     // not render as an empty list — that would read as "nothing was weakened".
     let repo = pr_fixture("trust-json-no-ref", "version = 1\n", "version = 1\n", &[]);
     let output = run(&repo, &["check", "--json"]);
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert!(report.get("config_delta").is_none(), "got: {report}");
 }
 
@@ -494,8 +493,7 @@ fn json_omits_the_delta_when_no_base_ref_was_named() {
 fn pr_fixture_without_working_config(name: &str, base: &str, files: &[(&str, &str)]) -> PathBuf {
     let repo = pr_fixture(name, base, base, files);
     fs::remove_file(repo.join("batten.toml")).expect("remove the working config");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "delete the policy"]);
+    crate::common::commit_all(&repo, "delete the policy");
     repo
 }
 
@@ -630,7 +628,7 @@ fn protected_policy() -> String {
 /// mutating `[[verb]]` and a `protected` path — so a shell command is what
 /// exercises it, which is also the shape `tests/mediated_verbs.rs` uses.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -789,7 +787,7 @@ fn exec_applies_the_base_refs_output_predicates_when_the_working_config_is_gone(
         .current_dir(&repo)
         .state_home(&home)
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     assert_eq!(
         output.status.code(),
@@ -835,7 +833,7 @@ fn exec_without_the_flag_declares_no_patterns_in_a_config_less_tree() {
         .current_dir(&repo)
         .state_home(&home)
         .env_remove("BATTEN_FAIL_ON_WARNING")
-        .output()
+        .streamed_output()
         .expect("run batten exec");
     assert_eq!(
         output.status.code(),
@@ -873,7 +871,7 @@ fn run_stateful(repo: &Path, state: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(repo)
         .state_dir(state)
-        .output()
+        .streamed_output()
         .expect("run batten")
 }
 
@@ -917,7 +915,7 @@ fn a_run_that_reaches_a_verdict_records_the_config_it_was_judged_by() {
     let output = run_stateful(&repo, &state, &["check", "--config-from", "origin/main"]);
     assert_eq!(output.status.code(), Some(0));
     let pin = pin_path(&state).expect("a run that reached a verdict records its pin");
-    let text = fs::read_to_string(&pin).expect("read the pin");
+    let text = batten::fsio::stream::source_text(&pin).expect("read the pin");
     assert!(
         text.contains("offline_fallback"),
         "the pin carries the config's bytes, not a digest of them: {text}"
@@ -1005,7 +1003,7 @@ fn an_unreachable_ref_is_served_from_the_pin_when_the_key_is_on() {
     );
 
     let pin = pin_path(&state).expect("the first run minted a pin");
-    let before = fs::read_to_string(&pin).expect("read the pin");
+    let before = batten::fsio::stream::source_text(&pin).expect("read the pin");
 
     unfetch_base(&repo);
     let served = run_stateful(&repo, &state, &["check", "--config-from", "origin/main"]);
@@ -1032,7 +1030,7 @@ fn an_unreachable_ref_is_served_from_the_pin_when_the_key_is_on() {
     // And a served run does not refresh what served it: one validation cannot
     // keep re-attesting to itself while the ref stays unreachable.
     assert_eq!(
-        fs::read_to_string(&pin).expect("read the pin"),
+        batten::fsio::stream::source_text(&pin).expect("read the pin"),
         before,
         "a run served from the pin must not rewrite the pin"
     );
@@ -1057,9 +1055,8 @@ fn a_ref_that_resolves_with_no_config_never_degrades() {
 
     // Move `origin/main` onto a commit that carries no config at all.
     fs::remove_file(repo.join("batten.toml")).expect("remove the config");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "before batten"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&repo, "before batten");
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", "HEAD");
     fs::write(repo.join("batten.toml"), trusting(true)).expect("restore the working config");
 
     let output = run_stateful(&repo, &state, &["check", "--config-from", "origin/main"]);
@@ -1086,7 +1083,7 @@ fn a_pin_whose_bytes_do_not_match_its_digest_refuses() {
     assert_eq!(minted.status.code(), Some(0));
     let pin = pin_path(&state).expect("the first run minted a pin");
 
-    let text = fs::read_to_string(&pin).expect("read the pin");
+    let text = batten::fsio::stream::source_text(&pin).expect("read the pin");
     fs::write(
         &pin,
         text.replace("offline_fallback = true", "offline_fallback = false"),

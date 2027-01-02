@@ -1,6 +1,8 @@
 #MUTANT-SUITE crates/batten/tests/it/preapprove.rs
 #MUTANT background-unchecked|s@^\tinput.call\["run-in-background"\] == true$@\ttrue@|a_foreground_call_is_not_rewritten
 #MUTANT timeout-overwritten|s@^\tobject.get(input.call, "timeout", null) == null$@\ttrue@|an_explicit_timeout_is_left_alone
+#MUTANT lap-reach-ignored|s@^\treaches_lap(input.call)$@\ttrue@|an_explicit_timeout_is_left_alone
+#MUTANT ceiling-compare-flipped|s@^\tobject.get(input.call, "timeout", null) < maximum(input.call)$@\tobject.get(input.call, "timeout", null) > maximum(input.call)@|a_backgrounded_lap_with_a_short_timeout_takes_the_maximum
 #MUTANT background-max-ignored|s@^\tis_number(ceiling)$@\tfalse@|a_raised_host_maximum_is_the_pinned_timeout
 # A backgrounded call that names no timeout runs with the host's maximum
 # (CLOUD-2157).
@@ -46,6 +48,74 @@ rewrite contains {"rule": "timer pin missing", "key": "timeout", "value": maximu
 	input.call.tool == "Bash"
 	input.call["run-in-background"] == true
 	object.get(input.call, "timeout", null) == null
+}
+
+# A LAP IS NEVER SHORTENED (CLOUD-2963). An explicit timeout is otherwise left
+# alone, but a `land` lap killed by its own dispatcher reads as a harness limit
+# and loses the lap: one named 14400000 was killed 4 h in. A lap that names less
+# than the host's ceiling runs with the ceiling.
+rewrite contains {"rule": "timer pin missing", "key": "timeout", "value": maximum(input.call)} if {
+	input.call.event == "pre-tool"
+	input.call.tool == "Bash"
+	input.call["run-in-background"] == true
+	reaches_lap(input.call)
+	is_number(object.get(input.call, "timeout", null))
+	object.get(input.call, "timeout", null) < maximum(input.call)
+}
+
+# Reading (a): `mise run land`, the task `batten.toml` pre-approves by name.
+reaches_lap(call) if {
+	some program in array_or_empty(object.get(call, "programs", []))
+	program.name == "mise"
+	"land" in array_or_empty(object.get(program, "tasks", []))
+}
+
+# Reading (b): the lap itself, written or started by a task. `task-programs` is
+# `null` where the receipt could not be read, and a null collection RAISES in
+# `some … in`, so the type is checked first.
+reaches_lap(call) if {
+	some program in array.concat(
+		array_or_empty(object.get(call, "programs", [])),
+		array_or_empty(object.get(call, "task-programs", [])),
+	)
+	program.name == "batten"
+	program.subcommand == "land"
+	program.nested == "lap"
+}
+
+array_or_empty(value) := value if is_array(value)
+
+else := []
+
+lap(timeout, programs, task_programs) := {"call": {
+	"event": "pre-tool", "tool": "Bash", "permission-mode": "auto",
+	"command": "mise run land --hold",
+	"run-in-background": true, "timeout": timeout,
+	"programs": programs, "task-programs": task_programs,
+	"background-max": 604800000,
+}}
+
+mise_land := [{"name": "mise", "arguments": ["run", "land", "--hold"], "tasks": ["land"], "batten-effect": null}]
+
+test_a_lap_with_a_short_timeout_takes_the_maximum if {
+	{"rule": "timer pin missing", "key": "timeout", "value": 604800000} in rewrite with input as lap(14400000, mise_land, null)
+}
+
+test_a_direct_lap_with_a_short_timeout_takes_the_maximum if {
+	direct := [{"name": "batten", "subcommand": "land", "nested": "lap"}]
+	{"rule": "timer pin missing", "key": "timeout", "value": 604800000} in rewrite with input as lap(14400000, [], direct)
+}
+
+test_a_lap_at_the_maximum_is_not_rewritten if {
+	count(rewrite) == 0 with input as lap(604800000, mise_land, null)
+}
+
+test_a_null_task_programs_does_not_raise if {
+	{"rule": "timer pin missing", "key": "timeout", "value": 604800000} in rewrite with input as lap(null, [], null)
+}
+
+test_a_short_timeout_off_the_lap_is_kept if {
+	count(rewrite) == 0 with input as lap(600000, [{"name": "mise", "tasks": ["mutant"]}], null)
 }
 
 call(background, timeout) := {"call": {

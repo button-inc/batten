@@ -41,7 +41,7 @@ use common::{Fixture, run_with_stdin, stderr};
 /// one this repository actually enables.
 fn repo(name: &str) -> PathBuf {
     let staged = Fixture::new(name)
-        .config(include_str!("../../../../batten.toml"))
+        .config(&common::committed_config())
         .file("mise.toml", "[tools]\njq = \"1.7\"\n");
     // The in-repo modules that config registers, copied by ENUMERATION rather
     // than by name — `board_receipts.rs`'s reasoning, and naming them would put a
@@ -72,7 +72,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded}}}}}"
@@ -102,7 +102,13 @@ fn configs(repo: &Path) -> Vec<PathBuf> {
 fn provided(repo: &Path, programs: &[&str]) {
     let set: BTreeSet<String> = programs.iter().map(|name| (*name).to_owned()).collect();
     assert!(
-        pinned::record(repo, &configs(repo), &set),
+        pinned::record(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            repo,
+            &configs(repo),
+            &set
+        ),
         "the fixture's record should be writable"
     );
 }
@@ -117,7 +123,11 @@ fn the_record_round_trips() {
     // something other than what the writer wrote.
     let repo = repo("pinned-round-trip");
     provided(&repo, &["bats", "jq"]);
-    let Look::Is(read) = pinned::cached(&repo) else {
+    let Look::Is(read) = pinned::cached(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &repo,
+    ) else {
         panic!("a record just written should read back");
     };
     assert!(read.contains("bats") && read.contains("jq"));
@@ -134,7 +144,12 @@ fn a_record_keyed_to_another_manifest_is_could_not_look() {
     std::fs::write(repo.join("mise.toml"), "[tools]\njq = \"1.8\"\n")
         .expect("the fixture manifest is writable");
     assert!(
-        pinned::cached(&repo).could_not_look(),
+        pinned::cached(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        )
+        .could_not_look(),
         "a record under the previous manifest's key is not an answer about this one"
     );
 }
@@ -149,13 +164,23 @@ fn a_lockfile_appearing_beside_the_manifest_moves_the_key() {
     let repo = repo("pinned-lock-appears");
     provided(&repo, &["bats"]);
     assert!(
-        !pinned::cached(&repo).could_not_look(),
+        !pinned::cached(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        )
+        .could_not_look(),
         "the record just written is an answer about this tree"
     );
     std::fs::write(repo.join("mise.lock"), "[tools.jq]\nversion = \"1.8\"\n")
         .expect("the fixture lockfile is writable");
     assert!(
-        pinned::cached(&repo).could_not_look(),
+        pinned::cached(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        )
+        .could_not_look(),
         "a lockfile that appeared after the record is a different toolchain"
     );
 }
@@ -164,7 +189,14 @@ fn a_lockfile_appearing_beside_the_manifest_moves_the_key() {
 fn a_checkout_with_no_record_is_could_not_look() {
     // The common case on a fresh clone, and the one that must never refuse.
     let repo = repo("pinned-no-record");
-    assert!(pinned::cached(&repo).could_not_look());
+    assert!(
+        pinned::cached(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        )
+        .could_not_look()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -184,21 +216,37 @@ fn an_absent_record_is_not_stale_and_says_so_separately() {
     let repo = repo("pinned-absent-vs-stale");
 
     assert!(
-        !pinned::record_exists(&repo),
+        !pinned::record_exists(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "a fresh fixture has no record"
     );
     assert!(
-        !pinned::record_is_stale(&repo),
+        !pinned::record_is_stale(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "and absence is not staleness — there is nothing on disk to have gone bad"
     );
 
     provided(&repo, &["bats"]);
     assert!(
-        pinned::record_exists(&repo),
+        pinned::record_exists(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "a written record exists for both predicates to answer about"
     );
     assert!(
-        !pinned::record_is_stale(&repo),
+        !pinned::record_is_stale(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "and a record that still answers is not stale"
     );
 
@@ -207,11 +255,19 @@ fn an_absent_record_is_not_stale_and_says_so_separately() {
     std::fs::write(repo.join("mise.toml"), "[tools]\njq = \"1.8\"\n")
         .expect("the fixture manifest is writable");
     assert!(
-        pinned::record_exists(&repo),
+        pinned::record_exists(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "the record is still on disk after the manifest moves"
     );
     assert!(
-        pinned::record_is_stale(&repo),
+        pinned::record_is_stale(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "and NOW it is stale: present, and no longer an answer about this tree"
     );
 }
@@ -233,11 +289,21 @@ fn an_absent_record_is_not_stale_and_says_so_separately() {
 fn the_eager_repair_declines_an_absent_record_so_a_fixture_pays_no_spawn() {
     let repo = repo("pinned-eager-declines");
     assert!(
-        !pinned::record_exists(&repo),
+        !pinned::record_exists(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default(),
+            &repo
+        ),
         "the fixture starts with no record, which is the case under test"
     );
     assert!(
-        pinned::repaired(&repo).could_not_look(),
+        pinned::repaired(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            batten::run_cache::ParseCache::off().memo::<std::sync::Mutex<batten::pinned::Memo>>(),
+            &repo
+        )
+        .could_not_look(),
         "the eager door declines rather than asking the pin — the bound that \
          keeps this out of every spawn's path"
     );
@@ -425,7 +491,13 @@ fn a_fixture_root_asks_the_pin_nothing_through_the_eager_door() {
     }
 
     assert!(
-        pinned::repaired(&repo).could_not_look(),
+        pinned::repaired(
+            &batten_fsio::disk::Disk,
+            &batten_ambient::host::HostEnv::default().sealed(),
+            batten::run_cache::ParseCache::off().memo::<std::sync::Mutex<batten::pinned::Memo>>(),
+            &repo
+        )
+        .could_not_look(),
         "a fixture with no record declines rather than asking"
     );
     assert!(
@@ -435,14 +507,13 @@ fn a_fixture_root_asks_the_pin_nothing_through_the_eager_door() {
     );
 }
 
-/// THE PIN IS ASKED AT SESSION START, AND ITS TWO ANSWERS BECOME THE RECORD.
+/// THE PIN IS RECORDED AT SESSION START, FROM ITS INSTALL STORE READ, NEVER
+/// ASKED (CLOUD-2904): batten work is never routed through the pin's runner.
 ///
-/// The one case that reaches the mediator for real: `configs`, `composed_path`
-/// and the spawn under both are otherwise exercised only by a host that has the
-/// mediator installed, which is no fixture. A stub of that name stands first on
-/// the child's `PATH` and answers the two questions the module asks — the files
-/// configuring it, and a composed `PATH` one directory longer than the ambient —
-/// so the record a later call reads is the proof both answers arrived.
+/// The pin's one program lives in a fixture install store the child is pointed
+/// at; a stub runner of that name answers only the files configuring it (the
+/// record's key) and has no answer for a composed environment, so the record a
+/// later call reads is the proof the store, and not the runner, supplied it.
 #[test]
 fn a_session_start_records_the_programs_the_pin_composes() {
     // THE STUB IS A `#!/bin/sh` SCRIPT, which is a program only where a shebang
@@ -469,8 +540,13 @@ fn a_session_start_records_the_programs_the_pin_composes() {
                 .expect("the stub is executable");
         }
     };
-    let tools = dir.join("pin-tools");
-    std::fs::create_dir_all(&tools).expect("the pin's tool directory is created");
+    let data = dir.join("pin-data");
+    let tools = data
+        .join("installs")
+        .join("pintool")
+        .join("1.0")
+        .join("bin");
+    std::fs::create_dir_all(&tools).expect("the pin's install store is created");
     executable(&tools.join("pinnedtool"), "#!/bin/sh\n");
     let bin = dir.join("stub-bin");
     std::fs::create_dir_all(&bin).expect("the stub directory is created");
@@ -479,10 +555,9 @@ fn a_session_start_records_the_programs_the_pin_composes() {
         &bin.join(mediator),
         &format!(
             "#!/bin/sh\ncase \"$1\" in\n\
-             env) printf '{{\"PATH\":\"%s:%s\"}}\\n' '{}' \"$PATH\" ;;\n\
              config) printf '[{{\"path\":\"%s\"}}]\\n' '{}' ;;\n\
+             *) exit 1 ;;\n\
              esac\n",
-            tools.display(),
             dir.join("mise.toml").display()
         ),
     );
@@ -493,22 +568,42 @@ fn a_session_start_records_the_programs_the_pin_composes() {
     .expect("a joinable PATH");
     let payload = format!(
         "{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-pin\",\"cwd\":{}}}",
-        serde_json::to_string(&dir.display().to_string()).expect("a path is encodable")
+        batten_facts::json::to_string(&dir.display().to_string()).expect("a path is encodable")
     );
     let mut command = common::batten();
-    command.env("PATH", path);
-    let _ = common::stdin_run(
+    command.env("PATH", &path).env("MISE_DATA_DIR", &data);
+    let door = common::stdin_run(
         &mut command,
         &dir,
         &["adjudicate", "--harness", "claude-code"],
         &payload,
     );
+    // OWED BY EVERY CONSUMER (review of 076a19082): the pin is recorded by the
+    // task the door advises, whatever the consumer declares.
+    assert!(
+        common::stdout(&door).contains("batten startup --repair"),
+        "the door advises the dispatch the pin record rides on: {}",
+        common::stdout(&door)
+    );
+    // THE PIN RECORD IS THE SETUP TASK'S (CLOUD-2840): the agent dispatches it
+    // under the session's `PATH`, so the stub still answers.
+    // `session_start` is unix-only, as is the setup task it dispatches.
+    #[cfg(unix)]
+    {
+        let mut task = common::batten();
+        task.env("PATH", &path).env("MISE_DATA_DIR", &data);
+        let _ = crate::session_start::settle_with(&dir, task);
+    }
 
-    match pinned::cached(&dir) {
+    match pinned::cached(
+        &batten_fsio::disk::Disk,
+        &batten_ambient::host::HostEnv::default(),
+        &dir,
+    ) {
         Look::Is(programs) => assert_eq!(
             programs,
             BTreeSet::from(["pinnedtool".to_owned()]),
-            "the record holds exactly what the composed PATH added"
+            "the record holds exactly what the install store holds"
         ),
         Look::IsNot | Look::CouldNotLook => {
             panic!("session start recorded nothing the pin composed")

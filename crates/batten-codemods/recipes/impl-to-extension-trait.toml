@@ -1,0 +1,7 @@
+requires = "^1.2"
+summary = "an inherent impl in a higher layer than its type becomes that layer's extension trait (CLOUD-2793)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/"]
+steps = []
+tree = [{ primitive = "impl-to-extension-trait" }]

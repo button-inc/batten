@@ -1,0 +1,48 @@
+requires = "^1.16"
+summary = "the record store's next callers whose names other modules reuse (`issue`, `arms`) take where the run keeps its unit stores (AU31), each only in the one file it lives in"
+edition = "2024"
+roots = [
+  "crates/batten/src/admission.rs",
+  "crates/batten/src/perf.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "issue",
+    "arms",
+    "measure",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+impl Record {
+    pub fn issue(binding: Binding) -> Record {
+        Record { binding }
+    }
+}
+pub fn issue(files: &dyn Files, root: &Path) -> Result<Record> {
+    let record = Record::issue(binding);
+    consume(stores, files, root);
+    Ok(record)
+}
+pub fn spend(files: &dyn Files, root: &Path) -> Result<Record> {
+    let note = "issue(files, root)"; // a decoy in a string
+    issue(files, root)
+}
+"""
+after = """
+impl Record {
+    pub fn issue(binding: Binding) -> Record {
+        Record { binding }
+    }
+}
+pub fn issue(stores: &dyn batten_facts::unit_store::Stores, files: &dyn Files, root: &Path) -> Result<Record> {
+    let record = Record::issue(binding);
+    consume(stores, files, root);
+    Ok(record)
+}
+pub fn spend(files: &dyn Files, root: &Path) -> Result<Record> {
+    let note = "issue(files, root)"; // a decoy in a string
+    issue(stores, files, root)
+}
+"""

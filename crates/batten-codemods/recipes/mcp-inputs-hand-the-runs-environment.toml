@@ -1,0 +1,28 @@
+requires = "^1.19"
+summary = "The permission grant and posture readers hand a source's resolution the environment their `Inputs` carry (CLOUD-2904 AU30): `mcp::server_map` and `mcp::bound_in` take `inputs.env` first. Qualified names only"
+edition = "2024"
+roots = ["crates/batten/src/mcp_grant.rs", "crates/batten/src/mcp_posture.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "mcp::server_map",
+    "mcp::bound_in",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "inputs.env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn governed_maps(inputs: &Inputs<'_>) -> Vec<Node> {
+    let note = "mcp::server_map(inputs.files)";
+    let found = mcp::server_map(inputs.files, source, inputs.repo_root, inputs.wiring);
+    let other = shape::server_map(inputs.files);
+    found
+}
+"""
+after = """
+fn governed_maps(inputs: &Inputs<'_>) -> Vec<Node> {
+    let note = "mcp::server_map(inputs.files)";
+    let found = mcp::server_map(inputs.env, inputs.files, source, inputs.repo_root, inputs.wiring);
+    let other = shape::server_map(inputs.files);
+    found
+}
+"""

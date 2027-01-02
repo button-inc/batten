@@ -64,11 +64,11 @@ manifest_path := "mise.toml"
 tasks_prefix := "mise-tasks/"
 
 settings_lines := lines if {
-	lines := input.tree.lines[settings_path]
+	lines = input.tree.lines[settings_path]
 }
 
 manifest_lines := lines if {
-	lines := input.tree.lines[manifest_path]
+	lines = input.tree.lines[manifest_path]
 }
 
 # --- the pinned set ----------------------------------------------------------
@@ -109,7 +109,7 @@ pinned contains tool if {
 	key := replace(trim_space(substring(line, 0, indexof(line, "="))), "\"", "")
 	key != ""
 	segments := split(key, "/")
-	tool := segments[count(segments) - 1]
+	tool = segments[count(segments) - 1]
 	tool != ""
 }
 
@@ -143,12 +143,12 @@ by_path contains task if {
 	contains(value, tasks_prefix)
 	not contains(value, "mise run")
 	after := substring(value, indexof(value, tasks_prefix) + count(tasks_prefix), -1)
-	task := split(after, " ")[0]
+	task = split(after, " ")[0]
 	task != ""
 }
 
 script_lines(task) := lines if {
-	lines := input.tree.lines[concat("", [tasks_prefix, task])]
+	lines = input.tree.lines[concat("", [tasks_prefix, task])]
 }
 
 # Comments stripped, so the paragraphs explaining why a tool was dropped do not
@@ -365,7 +365,7 @@ test_a_by_path_hook_calling_nothing_pinned_is_clean if {
 	})
 }
 
-#MUTANT-SUITE crates/batten/tests/it/hook_pin_check.rs
-#MUTANT invocation-shape-unread|s@^\tnot contains(value, "mise run")$@\ttrue@|a_runner_registration_is_not_judged
-#MUTANT pinned-call-unread|s@^\tcalls(stripped(line), tool)$@\tfalse@|a_by_path_hook_shelling_out_to_a_pinned_tool_is_refused
-#MUTANT empty-pin-table-unpriced|s@^\tcount(pinned) == 0$@\tfalse@|a_manifest_pinning_nothing_is_not_clean
+#MUTANT-SUITE policy:policy/hook-pin-check.rego
+#MUTANT invocation-shape-unread|s@^\tnot contains(value, "mise run")$@\ttrue@|test_a_runner_registration_is_not_this_gates_business
+#MUTANT pinned-call-unread|s@^\tcalls(stripped(line), tool)$@\tfalse@|test_a_by_path_hook_calling_a_pinned_tool_is_refused
+#MUTANT empty-pin-table-unpriced|s@^\tcount(pinned) == 0$@\tfalse@|test_a_manifest_pinning_nothing_is_could_not_look

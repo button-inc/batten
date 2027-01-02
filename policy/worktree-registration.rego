@@ -162,5 +162,5 @@ test_only_the_stranded_row_is_reported if {
 # registration and spares the stranded one. It discriminates because the declared
 # case carries both arms in one input: a case asserting only "some finding" would
 # pass under it, since the mutant still produces exactly one.
-#MUTANT-SUITE crates/batten/tests/it/worktree_registration.rs
-#MUTANT presence-conjunct-flipped|s@\tregistration.present == false@\tregistration.present == true@|a_live_worktree_is_not_a_finding_and_a_stranded_one_is
+#MUTANT-SUITE policy:policy/worktree-registration.rego
+#MUTANT presence-conjunct-flipped|s@\tregistration.present == false@\tregistration.present == true@|test_a_live_registration_is_not_refused

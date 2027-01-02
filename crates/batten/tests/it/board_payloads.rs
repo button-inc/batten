@@ -41,7 +41,6 @@
 use crate::common;
 use crate::common::StateHome as _;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
@@ -81,7 +80,7 @@ impl Store {
             &format!(
                 "version = 1\n{}\n[[board.sweep]]\nname = \"drain\"\nrun = ['{}', 'landed', 'abandoned', '--merged-prs', 'merged.tsv', '--refs', 'refs.txt', '--instant', '2026-08-20']\n",
                 common::declared_board(),
-                env!("CARGO_BIN_EXE_batten")
+                common::batten_exe()
             ),
         );
         common::write(&store.dir, "merged.tsv", "");
@@ -91,9 +90,9 @@ impl Store {
 
     /// One post-tool event, in the MCP content-block shape a host hands over.
     fn call(self, tool: &str, payload: &str) -> Self {
-        let event = serde_json::json!({
+        let event = batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
-            "session_id": "board-payloads",
+            "session_id": common::session_id("board-payloads"),
             "tool_name": tool,
             "tool_input": {},
             "tool_response": [{ "type": "text", "text": payload }],
@@ -108,14 +107,9 @@ impl Store {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn the post-tool event");
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(event.as_bytes())
-            .expect("write the event");
-        let done = child.wait_with_output().expect("run the post-tool event");
+        let done = command
+            .output_with_stdin(&event)
+            .expect("run the post-tool event");
         assert!(
             done.status.success(),
             "recording a response must not fail: {}",
@@ -131,14 +125,21 @@ impl Store {
             .env_remove("CLAUDE_PROJECT_DIR")
             .state_home(&self.home)
             .stdin(Stdio::null())
-            .output()
+            .streamed_output_keeping(batten::capture::Keep {
+                stdin: true,
+                stdout: false,
+                stderr: false,
+            })
             .expect("run batten")
     }
 
     /// The newest stored `get_issue` read for `id`, as the document it was.
-    fn recovered(&self, id: &str) -> (Option<i32>, Option<serde_json::Value>) {
+    fn recovered(&self, id: &str) -> (Option<i32>, Option<batten_facts::json::Value>) {
         let out = self.batten(&["capture", "find", id, "--tool", "get_issue", "--raw"]);
-        (out.status.code(), serde_json::from_slice(&out.stdout).ok())
+        (
+            out.status.code(),
+            batten_facts::json::from_slice(&out.stdout).ok(),
+        )
     }
 }
 

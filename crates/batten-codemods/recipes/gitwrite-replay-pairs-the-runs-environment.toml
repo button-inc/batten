@@ -1,0 +1,38 @@
+requires = "^1.9"
+summary = "`gitwrite::replay_range` took the run's environment past clippy's limit of seven arguments (CLOUD-2904 AU30): it pairs the environment with the directory it discovers from"
+edition = "2024"
+roots = ["crates/batten-core/src/gitwrite.rs"]
+steps = [
+  { primitive = "pair-arguments", functions = [
+    "replay_range",
+  ], pair = [
+    "env",
+    "dir",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn replay_range(env: &HostEnv, dir: &Path, branch: &str, merge_ok: bool) -> Result<()> {
+    open(env, dir)
+}
+pub fn rebase(env: &HostEnv, dir: &Path, branch: &str) -> Result<()> {
+    let note = "replay_range(env, dir, branch, false)";
+    replay_range(env, dir, branch, false)
+}
+fn other(env: &HostEnv, dir: &Path) -> Result<()> {
+    unrelated(env, dir)
+}
+"""
+after = """
+fn replay_range((env, dir): (&HostEnv, &Path), branch: &str, merge_ok: bool) -> Result<()> {
+    open(env, dir)
+}
+pub fn rebase(env: &HostEnv, dir: &Path, branch: &str) -> Result<()> {
+    let note = "replay_range(env, dir, branch, false)";
+    replay_range((env, dir), branch, false)
+}
+fn other(env: &HostEnv, dir: &Path) -> Result<()> {
+    unrelated(env, dir)
+}
+"""

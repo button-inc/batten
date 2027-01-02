@@ -1,0 +1,54 @@
+requires = "^1.21"
+summary = "A hand-back's disk headroom is read under its run's environment (CLOUD-2904 AU30): `Handback` carries the run's `HostEnv`, and `mutate::disk_short` takes it; the one production literal hands the run's by hand"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-struct-field", ty = "Handback", after = "disk", field = "host_env", value = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "add-leading-argument", functions = [
+    "disk_short",
+    "super::disk_short",
+  ], param = "host_env: &batten_ambient::host::HostEnv", arg = "handback.host_env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn handback_room(handback: &Handback<'_>, at: &Path) -> Result<()> {
+    let note = "super::disk_short(at, 1, 2)";
+    if let Some(headroom) = super::disk_short(at, 1, 2)? {
+        return Ok(());
+    }
+    let other = NotHandback { disk: None, runner };
+    let handback = Handback {
+        runner,
+        disk: None,
+        diff: None,
+    };
+    Ok(())
+}
+pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>> {
+    Ok(None)
+}
+"""
+after = """
+fn handback_room(handback: &Handback<'_>, at: &Path) -> Result<()> {
+    let note = "super::disk_short(at, 1, 2)";
+    if let Some(headroom) = super::disk_short(handback.host_env, at, 1, 2)? {
+        return Ok(());
+    }
+    let other = NotHandback { disk: None, runner };
+    let handback = Handback {
+        runner,
+        disk: None,
+        host_env: &batten_ambient::host::HostEnv::default().sealed(),
+        diff: None,
+    };
+    Ok(())
+}
+pub fn disk_short(host_env: &batten_ambient::host::HostEnv, at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>> {
+    Ok(None)
+}
+"""

@@ -1,0 +1,25 @@
+requires = "^1.22"
+summary = "A lap's corpus finds its store under the run's environment: the lap trigger hands `Lap::from_vars` its cache's (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/src/lap_corpus.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "Lap::from_vars",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+fn trigger(cache: &ParseCache, root: &Path) {
+    let note = "Lap::from_vars(root, &|name| cache.env().var(name))";
+    let lap = Lap::from_vars(root, &|name| cache.env().var(name));
+    let other = Other::from_vars(root, &|_| None);
+}
+"""
+after = """
+fn trigger(cache: &ParseCache, root: &Path) {
+    let note = "Lap::from_vars(root, &|name| cache.env().var(name))";
+    let lap = Lap::from_vars(&cache.env(), root, &|name| cache.env().var(name));
+    let other = Other::from_vars(root, &|_| None);
+}
+"""

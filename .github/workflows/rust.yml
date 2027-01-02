@@ -81,9 +81,15 @@ permissions:
 # `mise install --locked` needs it, and set workflow-wide it also let every later
 # mise call write the checkout's lock: on the macos runner one filled zizmor's
 # empty `linux-*-musl` tables with attestation provenance mid-suite, which
-# `lock_installable` then read as a committed regression. Off everywhere else,
-# as `mise.toml`'s `[settings] lockfile = false` intends.
+# `lock_installable` then read as a committed regression. Since CLOUD-2881
+# `mise.toml`'s `[settings] lockfile = true` with `locked = true` makes every
+# install locked and no install write the lock, so that hazard is closed at the
+# root; the step-scoped assignment stays as the belt it now is.
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
 
@@ -187,9 +193,10 @@ jobs:
           # digest above pins the ACTION; this pins the MISE it installs, which
           # is a separate resolution the digest does not reach.
           version: 2026.9.1
-          # cross-check is `rustup target add` + `cargo check`; rust is the only
-          # tool it touches. See the ci job for why these lists are narrow.
-          install_args: rust
+          # cross-check is `rustup target add` + `cargo-zigbuild check` over every
+          # release target (CLOUD-2907): zig is the cross C compiler `ring` and
+          # friends build with. See the ci job for why these lists are narrow.
+          install_args: rust zig github:rust-cross/cargo-zigbuild
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           # The profile is part of the key — see `ci.yml`'s `ci` job.
@@ -201,11 +208,10 @@ jobs:
           # unreadable entries. Same posture as every warmed family's readers
           # (`ci.yml:420`, `:846`, `commit-lint.yml:138`).
           save-if: false
-      - run: mise run cross-check
+      - run: mise run batten -- step graph run cross
         env:
-          # Only the triple cross-check type-checks. doctor's default pair would
-          # additionally pull the Darwin std, which darwin-link's own job owns.
-          DOCTOR_TARGETS: x86_64-pc-windows-gnu
+          # Every release triple cross-check type-checks (CLOUD-2907).
+          DOCTOR_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
 
   # THE RUNG ABOVE `cross`, AND THE ONLY ONE THAT COSTS NOTHING TO REACH
   # (CLOUD-1821). `cross` type-checks `x86_64-unknown-linux-musl` and this
@@ -371,161 +377,6 @@ jobs:
         run: pkl --version
       - run: mise run test:musl
 
-  # The macOS gate. `cargo check` never links, so it cannot see a dependency that
-  # needs an Apple SDK; this LINKS a Darwin target, which is the only check with
-  # no false negatives. It runs concurrently with ci/cross, and the Darwin
-  # triples were removed from cross-check so nothing is done twice.
-  #
-  # ONE target, not both. What this gate asserts — that nothing in the dependency
-  # graph pulls in an Apple SDK or system framework — is a property of the
-  # dependency graph, not of the word size, so linking aarch64 proves it. The
-  # x86_64 leg was a near-duplicate job sitting on the critical path, which is
-  # the same duplicate work the cross-check note above refuses. Coverage is not
-  # dropped, only moved later: release-artifacts.yml builds BOTH Darwin targets
-  # through zigbuild, so an x86_64-only linker problem still cannot reach a
-  # shipped artifact. The matrix stays rather than collapsing to a plain job, so
-  # restoring the second leg is a one-word change if the trade stops holding.
-  darwin-link:
-    name: darwin-link (${{ matrix.target }})
-    if: ${{ github.event.pull_request.draft == false }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15 # budget: grandfathered measured=2026-08-10
-    strategy:
-      fail-fast: false
-      matrix:
-        # BOTH SHIPPED DARWIN TRIPLES. `release-artifacts.yml` zigbuilds
-        # `x86_64-apple-darwin` into every release and nothing verified it —
-        # `cross-check` skips the Darwin triples on the grounds that this job
-        # gives them a stronger check, which was true of the arm64 one and an
-        # accident for the Intel one. A leg here costs a link on a Linux runner
-        # and closes it; the release already proves zigbuild can produce this
-        # target, so the capability is not in question, only the coverage.
-        #
-        # `fail-fast: false` above is what keeps the two legs independent: an
-        # arm64 link failure must not hide an Intel one, which is the whole
-        # reason to run them as a matrix rather than a loop.
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    # `actions: write` is here for one call and one only: cancelling THIS run
-    # when the landing lease does not authorise this branch (CLOUD-420). A job
-    # that could not cancel itself would have to fail instead, and a failed job
-    # makes the run conclude `failure` rather than `cancelled` — which reds
-    # `final` and makes `land` re-draft a healthy PR.
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      # CLOUD-420: THE LANDING LEASE, ENFORCED WHERE THE MONEY IS SPENT.
-      # First step, before any checkout or toolchain install, because a run this
-      # branch is not authorised to make should cost the rounding rather than a
-      # matrix. The body runs `batten lease guard`, installed from `main` and
-      # pinned to trunk's version rather than to this head's, so a clone
-      # carrying stale rules cannot dodge the predicate by carrying a stale copy
-      # of it. Every justification lives on `run_lease_guard`. THREE DIFFERENT
-      # FAILURES FAIL OPEN below, one `|| exit 0` each: a binary that will not
-      # download, a policy that will not fetch, and a guard that will not run.
-      # That is the whole posture — waving one matrix through costs one matrix,
-      # while a precondition that cannot reach its own inputs would stop the
-      # fleet. What keeps those three from reading as *ran and allowed* is
-      # trunk's installer refusing a binary that does not carry the verb
-      # (`BATTEN_REQUIRE`); until that installer IS trunk's, this step is
-      # vacuous by construction rather than by accident.
-      #
-      # AND IT WAS VACUOUS FOR A SECOND REASON THE PARAGRAPH ABOVE HID (review of
-      # #848). `$RUNNER_TEMP/batten-bin` is not on PATH, and `install.sh`'s
-      # off-PATH refusal is a `die 1` that fires BEFORE the `BATTEN_REQUIRE`
-      # check — so the `|| exit 0` ended the step at the install and the guard
-      # never ran, at any of the sites, whatever the installer's provenance. The
-      # bootstrap above is real and was not the reason; it just described the
-      # same silence convincingly enough that nobody looked further.
-      #
-      # `BATTEN_ALLOW_OFF_PATH=1` is the opt-out for exactly this shape and the
-      # binary is invoked by absolute path two lines down, so nothing here
-      # resolves `batten` by name and the refusal is protecting a caller that
-      # does not exist. Installing onto PATH instead would put a trunk-pinned
-      # binary ahead of the checkout's own for every later step in the job.
-      - name: Landing lease precondition
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          LEASE_HEAD_REF: ${{ github.head_ref }}
-          # The HEAD sha, never `github.sha`: on a pull_request event that is the
-          # merge commit, whose tree is trunk's wherever this head did not touch
-          # it — and the staleness read asks about the head's own landing paths.
-          LEASE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          LEASE_RUN_ID: ${{ github.run_id }}
-        run: |
-          # `|| exit 0` ON EVERY LINE, and the reason outlives the shell it was
-          # written for (CLOUD-420). A step that reds makes the RUN's conclusion
-          # `failure` rather than `cancelled`; `final` then runs under
-          # `!cancelled()`, fails its `needs:` assertion, and `land` re-drafts a
-          # healthy PR — fleet-wide, from one bad response. `batten lease guard`
-          # promises it never exits non-zero; these are what make that true at the
-          # call site too, for the cases the promise cannot cover: a binary that
-          # will not download and one that will not run are different failures
-          # from one that ran and decided.
-          #
-          # THE VERSION IS TRUNK'S, NEVER THIS HEAD'S. The installer comes from
-          # trunk and resolves the version from trunk's own manifest, which is the
-          # property the fetched-script design protected by reading its logic from
-          # trunk — a head cannot pin an older guard for itself.
-          installer=$(gh api -H "Accept: application/vnd.github.raw" \
-            "repos/$GH_REPO/contents/install.sh?ref=main") || exit 0
-          printf '%s\n' "$installer" | \
-            BATTEN_VERSION_FROM_REF=main BATTEN_INSTALL_DIR="$RUNNER_TEMP/batten-bin" \
-            BATTEN_ALLOW_OFF_PATH=1 BATTEN_REQUIRE="lease guard" sh || exit 0
-          # THE POLICY IS TRUNK'S TOO, AND IT HAD TO BE FETCHED. This step runs
-          # BEFORE any checkout, so the directory the guard stands in is empty and
-          # `config::load` found nothing — `[lease] landing_paths` read as *no
-          # paths declared* and the staleness half failed open on every run, which
-          # is the exact silence the row was written to end. Fetched from `main`
-          # for the installer's own reason, one line up: a head must not pin the
-          # policy it is judged by, and the only tree a checkout would offer here
-          # is the pull request's own.
-          mkdir -p "$RUNNER_TEMP/batten-config" || exit 0
-          gh api -H "Accept: application/vnd.github.raw" \
-            "repos/$GH_REPO/contents/batten.toml?ref=main" \
-            >"$RUNNER_TEMP/batten-config/batten.toml" || exit 0
-          "$RUNNER_TEMP/batten-bin/batten" --config-in "$RUNNER_TEMP/batten-config" \
-            lease guard \
-            "$LEASE_HEAD_SHA" "$LEASE_HEAD_REF" "$LEASE_RUN_ID" || exit 0
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
-        env:
-          MISE_LOCKFILE: "true"
-        with:
-          # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
-          # digest above pins the ACTION; this pins the MISE it installs, which
-          # is a separate resolution the digest does not reach.
-          version: 2026.9.1
-          # zig supplies the Darwin linker and cargo-zigbuild drives cargo
-          # through it; rust is the compiler. Nothing else is invoked here —
-          # and this is the ONLY job that needs zig, the 17.3s pole the other
-          # jobs used to pay for nothing. See the ci job.
-          install_args: rust zig github:rust-cross/cargo-zigbuild
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          # A per-target key: a leg's artifacts are target-specific and would
-          # otherwise thrash a shared entry if the second leg is restored.
-          # The profile is part of the key too — see `ci.yml`'s `ci` job.
-          shared-key: ${{ matrix.target }}
-          # READ-ONLY, because `cache-warm-darwin-link` on trunk is now this
-          # family's writer. A PR-side write lands on `refs/pull/N/merge` and is
-          # readable by no other pull request, so it bought nothing and cost the
-          # store — CLOUD-1453 measured 81% of a 10.77 GiB store as four merged
-          # pull requests' unreadable entries. Same posture as every warmed
-          # family's readers (`:185`, `ci.yml:420`, `:846`, `commit-lint.yml:138`).
-          #
-          # Measured cold on run 34332015804, this job: 242s, the second-longest
-          # completed job on that pull request behind `semver`, and it is in
-          # `CI_REQUIRED_CHECKS` — so every ready paid it.
-          save-if: false
-      - run: mise run batten -- ci step --arg-env DOCTOR_TARGETS -- mise run darwin-link --
-        env:
-          # Exactly the target being linked; doctor's default would also fetch
-          # the Windows std that cross-check's own job owns.
-          DOCTOR_TARGETS: ${{ matrix.target }}
-
   semver:
     name: semver
     if: ${{ github.event.pull_request.draft == false }}
@@ -647,7 +498,7 @@ jobs:
         with:
           # The profile is part of the key — see `ci.yml`'s `ci` job.
           shared-key: semver-
-      - run: mise run semver
+      - run: mise run batten -- step graph run semver
 
   # THE OS MATRIX, and the only job here that EXECUTES rather than type-checks
   # on a foreign platform (CLOUD-113). `cross` runs `cargo check` against
@@ -728,9 +579,8 @@ jobs:
       # — so under cmd the task dies before cargo is ever reached.
       #
       # Set on this job rather than in mise.toml, which would change every
-      # developer's Windows shell too. The release leg's one bash-bodied task,
-      # `sbom-binary-check`, declares its shell on the task instead
-      # (CLOUD-2556); the class fix is CLOUD-2557.
+      # developer's Windows shell too. The release leg calls its rows by id, so
+      # no bash-bodied task remains there (CLOUD-2556, CLOUD-3129).
       MISE_WINDOWS_DEFAULT_INLINE_SHELL_ARGS: bash -c
       # And the FILE-task shell, which is a separate setting with the same
       # `cmd /c` default. `batten.toml`'s command rules spawn `mise run
@@ -1111,11 +961,37 @@ jobs:
   # v0.0.217's Windows and macOS legs failed at the cut on defects any pull
   # request would have shown. `actions: write` is the landing lease's, as on
   # every job here.
+  #
+  # BUILT ONCE, AND KEPT (CLOUD-2907): this matrix is the true cross-platform
+  # production build, so it is published as this head's `dev/` pre-release
+  # rather than discarded. A landing fast-forwards to exactly this SHA, so the
+  # release promotes what was built here instead of compiling every leg again.
+  # NOT ON THE RELEASE PR: its head is cut BEFORE it lands
+  # (`auto-release-land.yml`'s `cut`, CLOUD-2033), and that cut's
+  # `release-artifacts` build of this same SHA is the release itself, so a
+  # second build here would compile every leg twice. Its names are absent-ok.
+  #
+  # THE RELEASE PR IS SKIPPED ONLY FROM THIS REPOSITORY (CLOUD-867): a branch
+  # name is the author's string, so the skip also tests the head's origin, and
+  # a fork naming a branch `release-plz-…` still builds.
   dist:
-    if: ${{ github.event.pull_request.draft == false }}
+    if: ${{ github.event.pull_request.draft == false && !(startsWith(github.head_ref, 'release-plz-') && github.event.pull_request.head.repo.full_name == github.repository) }}
     permissions:
       contents: read
       actions: write
     uses: ./.github/workflows/dist.yml
+    with:
+      sha: ${{ github.event.pull_request.head.sha }}
+      pr: ${{ github.event.pull_request.number }}
+
+  # THE BUILD ABOVE, KEPT AS THIS HEAD'S `dev/` PRE-RELEASE (CLOUD-2907).
+  # A WRITE, SO ONLY THIS REPOSITORY'S HEADS (CLOUD-867): a fork's head is never
+  # published, as `dev-prerelease.yml`'s resolve refuses one.
+  dev-publish:
+    if: ${{ github.event.pull_request.draft == false && needs.dist.result == 'success' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: dist
+    permissions:
+      contents: write
+    uses: ./.github/workflows/dev-publish.yml
     with:
       sha: ${{ github.event.pull_request.head.sha }}

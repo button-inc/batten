@@ -1,0 +1,100 @@
+requires = "^1.28"
+summary = "The disk readers of step.rs take the run's filesystem from their callers (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/step.rs",
+]
+bases = [
+  { under = "crates/batten/src/step.rs", base = "" },
+  { under = "", base = "step::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "super::binary_digests",
+    "{base}binary_digests",
+    "{base}end_orphaned_run",
+    "{base}keep_observed",
+    "{base}lint_accessed",
+    "{base}listed_extractions",
+    "{base}observed_holds",
+    "{base}observed_line",
+    "{base}observed_set",
+    "{base}observed_still",
+    "{base}pin_refusal",
+    "{base}remove_dead_traces",
+    "{base}toolchain_line_in",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "respell-leading-argument", functions = [
+    "super::binary_digests",
+  ], from = [
+    "&batten_fsio::disk::Disk",
+  ], to = "&*memory", within = [
+    "binary_digests_reads_each_binary_by_file_name",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "super::binary_digests",
+    "{base}binary_digests",
+    "{base}end_orphaned_run",
+    "{base}keep_observed",
+    "{base}lint_accessed",
+    "{base}listed_extractions",
+    "{base}observed_holds",
+    "{base}observed_line",
+    "{base}observed_set",
+    "{base}observed_still",
+    "{base}pin_refusal",
+    "{base}remove_dead_traces",
+    "{base}run_step_once",
+    "{base}toolchain_line_in",
+  ], from = [
+    "files",
+  ], to = "cache.files()", within = [
+    "archived_binaries",
+    "check",
+    "lint_trace",
+    "resolve_command",
+    "run_graph_over",
+    "run_step",
+    "run_step_on",
+    "step_lock_ending",
+    "toolchain_line",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "fs::remove_file",
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}end_orphaned_run",
+    "{base}remove_dead_traces",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+    "durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}lint_accessed",
+  ] },
+  { primitive = "method-to-call", methods = [
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}observed_line",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+]
+fixtures = [
+  { before = """
+fn binary_digests(root: &Path) {
+    let s = "binary_digests(root)";
+    binary_digests(root);
+    other::binary_digests(root);
+}
+""", after = """
+fn binary_digests(files: &dyn crate::fsio::files::Files, root: &Path) {
+    let s = "binary_digests(root)";
+    binary_digests(files, root);
+    other::binary_digests(root);
+}
+""" },
+]

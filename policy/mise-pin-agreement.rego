@@ -62,11 +62,11 @@
 # THE PREDICATE IS `have != entry.want`, and this row named `have != want` — a
 # spelling the module has not carried for some time. It therefore matched only
 # its OWN declaration line, which is `self-mutating-row` rather than coverage.
-#MUTANT pin-disagreement-passes|s@have != entry.want@false@|a_version_the_authority_pins_differently_is_refused
-#MUTANT unpinned-tool-passes|s@not is_string(pins\[tool\])@false@|a_tool_the_authority_does_not_carry_is_refused
-#MUTANT unscoped-exec-passes|s@scoped_operands(args, at) == 0@false@|a_bare_exec_is_refused_even_though_it_names_no_version
-#MUTANT agent-pins-unread|s@^pins := object.union(tools, agent_pins) if {$@pins := tools if {@|a_pin_in_the_agent_config_is_held_to_mcp_json
-#MUTANT fronted-exec-unseen|s@^\targs\[i - 1\] == "mise"$@\tfalse@|a_launcher_fronted_bare_exec_is_still_refused
+#MUTANT pin-disagreement-passes|s@have != entry.want@false@|test_a_version_the_authority_pins_differently_is_refused
+#MUTANT unpinned-tool-passes|s@not is_string(pins\[tool\])@false@|test_a_tool_the_authority_does_not_carry_is_refused
+#MUTANT unscoped-exec-passes|s@scoped_operands(args, at) == 0@false@|test_a_bare_exec_is_refused_even_though_it_names_no_version
+#MUTANT agent-pins-unread|s@^pins := object.union(tools, agent_pins) if {$@pins := tools if {@|test_a_pin_in_the_agent_config_is_held_to_mcp_json
+#MUTANT fronted-exec-unseen|s@^\targs\[i - 1\] == "mise"$@\tfalse@|test_a_launcher_fronted_bare_exec_is_still_refused
 # NO `#MUTANT` ROW FOR THE COULD-NOT-LOOK CLAUSE, and that is a measurement
 # rather than an oversight. `input.tree.missing` is never populated on the tree
 # surface — measured with a probe module over an absent `documents` path, an
@@ -76,7 +76,7 @@
 # be right. The clause stays because it is correct and the engine is what has to
 # catch up (CLOUD-1049, widened by that measurement); the mutation waits for it.
 #
-#MUTANT-SUITE crates/batten/tests/it/mise_pin_agreement.rs
+#MUTANT-SUITE policy:policy/mise-pin-agreement.rego
 
 # METADATA
 # description: |
@@ -99,12 +99,12 @@ rules contains "pin declare wrong"
 # ---------------------------------------------------------------------------
 
 manifest := doc if {
-	doc := input.tree.documents[".mcp.json"]
+	doc = input.tree.documents[".mcp.json"]
 	is_object(doc)
 }
 
 pins := object.union(tools, agent_pins) if {
-	tools := input.tree.documents["mise.toml"].tools
+	tools = input.tree.documents["mise.toml"].tools
 	is_object(tools)
 }
 
@@ -115,12 +115,12 @@ pins := object.union(tools, agent_pins) if {
 default agent_pins := {}
 
 agent_pins := tools if {
-	tools := input.tree.documents["mise.agent.toml"].tools
+	tools = input.tree.documents["mise.agent.toml"].tools
 	is_object(tools)
 }
 
 servers := s if {
-	s := manifest.mcpServers
+	s = manifest.mcpServers
 	is_object(s)
 }
 
@@ -142,7 +142,7 @@ reference contains {"server": server, "ref": arg, "tool": tool, "want": want} if
 	# pair does. A version can carry no `@`; a tool name can, and joining the head
 	# back together is what keeps such a name whole.
 	parts := split(arg, "@")
-	want := parts[count(parts) - 1]
+	want = parts[count(parts) - 1]
 	tool := concat("@", array.slice(parts, 0, count(parts) - 1))
 }
 
@@ -156,7 +156,7 @@ violation contains {
 	"subjects": [{"path": ".mcp.json"}, {"artifact": entry.server}, {"artifact": entry.ref}],
 } if {
 	some entry in reference
-	have := pins[entry.tool]
+	have = pins[entry.tool]
 	is_string(have)
 	have != entry.want
 }
@@ -171,7 +171,7 @@ violation contains {
 	"subjects": [{"path": ".mcp.json"}, {"artifact": entry.server}, {"artifact": entry.ref}],
 } if {
 	some entry in reference
-	tool := entry.tool
+	tool = entry.tool
 
 	# A table-valued entry is not a pin this rule can compare, and it is spelled
 	# the same way an absent one is. See the header: preserved from the bash
@@ -192,7 +192,7 @@ violation contains {
 	"subjects": [{"path": ".mcp.json"}, {"artifact": server}],
 } if {
 	some server, body in servers
-	args := body.args
+	args = body.args
 	some at in exec_starts(args)
 	scoped_operands(args, at) == 0
 }

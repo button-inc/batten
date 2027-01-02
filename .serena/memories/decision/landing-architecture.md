@@ -146,7 +146,7 @@ honour early and cheaply) while the eviction itself is **unilateral and fenced**
 Non-negotiable rule 1: batten adjudicates for six harnesses (`Harness`,
 `crates/batten/src/hook.rs`) and runs on agent containers, CI runners and
 developer machines. So **"a GitHub Action" must not appear in `crates/batten`.**
-The core defines _an executor whose binary version is attested_ and _which
+The core defines _an executor whose binary version is provenance-verified_ and _which
 decisions require one_; a consumer's `batten.toml` names the instantiation.
 
 In this repository that instantiation already half-exists: five workflows run
@@ -351,7 +351,7 @@ The old second clause — _"no fleet-binding decision rests on one failed read"_
 
 The sleep ban is real and enforced. The clock underneath is not.
 
-**`now_unix()` is `SystemTime::now()` — `CLOCK_REALTIME`, not monotonic.** NTP
+**`Clock::unix_seconds()` is `CLOCK_REALTIME`, not monotonic.** NTP
 step, VM resume and container migration all move it backwards, so a holder that
 beats across a backward step re-mints an EARLIER `expires` than the one already
 published. **And it answers `0` when the clock will not read**, which makes

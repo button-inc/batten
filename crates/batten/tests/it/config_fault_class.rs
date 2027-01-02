@@ -103,6 +103,11 @@ const FAULTS: &[(&str, &str, &str)] = &[
         "version = 1\n[[marker]]\nid = \"blank\"\ntoken = \"\"\n",
     ),
     (
+        "waiver declare refused",
+        "waiver",
+        "version = 1\n[[waiver]]\nrule = \"x\"\n",
+    ),
+    (
         "rule declare refused",
         "rule",
         "version = 1\n[[rule]]\nid = \"unsevered\"\nkind = \"policy\"\n",
@@ -125,13 +130,6 @@ const FAULTS: &[(&str, &str, &str)] = &[
         "version = 1\n\
          [[verify_environment_pattern]]\nid = \"twice\"\npattern = \"x\"\nreason = \"r\"\n\
          [[verify_environment_pattern]]\nid = \"twice\"\npattern = \"y\"\nreason = \"r\"\n",
-    ),
-    (
-        "waiver declare refused",
-        "waiver",
-        "version = 1\n\
-         [[waiver]]\nrule = \"absent\"\nreason = \"r\"\nexpires = \"2999-01-01\"\n\
-         [[waiver]]\nrule = \"absent\"\nreason = \"r\"\nexpires = \"2999-01-02\"\n",
     ),
     (
         "fact declare refused",
@@ -291,7 +289,7 @@ fn a_config_fault_s_class_explains_while_the_config_is_still_broken() {
 #[test]
 fn every_class_the_loader_raises_has_a_case_above() {
     let mut covered: Vec<&str> = FAULTS.iter().map(|(class, _, _)| *class).collect();
-    let mut declared: Vec<&str> = batten::verdict::Native::CONFIG_FAULTS
+    let mut declared: Vec<&str> = batten::error::Native::CONFIG_FAULTS
         .iter()
         .map(|native| native.id())
         .collect();
@@ -342,7 +340,7 @@ fn an_unparseable_config_refuses_without_inventing_a_table() {
 /// thirteen new classes are thirteen new ways to refuse a config that was fine.
 #[test]
 fn the_committed_authority_still_loads() {
-    let output = common::run(&common::at_root("."), &["config", "show"]);
+    let output = common::run(common::committed_repo(), &["config", "show"]);
     assert_eq!(
         output.status.code(),
         Some(0),

@@ -1,0 +1,102 @@
+requires = "^1.28"
+summary = "A provisioned link is judged on the run's filesystem (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/provision.rs",
+]
+bases = [
+  { under = "crates/batten/src/provision.rs", base = "" },
+  { under = "", base = "provision::" },
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+    "{base}is_launcher",
+  ], param = "files: &dyn crate::fsio::files::Files", arg = "files", test_arg = "&batten_fsio::disk::Disk" },
+  { primitive = "method-to-call", methods = [
+    "canonicalize",
+    "exists",
+    "is_dir",
+    "is_file",
+  ], to = "files.", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::canonicalize",
+  ], to = "files.canonicalize", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::create_dir_all",
+  ], to = "files.create_dir_all_at", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_dir",
+  ], to = "files.read_dir_at", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::read_link",
+  ], to = "files.read_link", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "std::fs::remove_file",
+  ], to = "files.remove_file_at", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::durable::replace",
+  ], to = "files.replace_at", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "crate::fsio::stream::source_text",
+    "crate::fsio::stream::whole_text",
+  ], to = "files.source_text_at", within = [
+    "{base}forget_link",
+    "{base}vouched_stamp",
+    "{base}claimable",
+  ] },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "create_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "read_dir_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_file_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "replace_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "source_text_at" },
+]
+fixtures = [
+  { before = """
+fn forget_link(root: &Path) -> bool {
+    let s = "forget_link(root)";
+    forget_link(root) && other::forget_link(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""", after = """
+fn forget_link(files: &dyn crate::fsio::files::Files, root: &Path) -> bool {
+    let s = "forget_link(root)";
+    forget_link(files, root) && other::forget_link(root)
+}
+fn apart(root: &Path) -> bool {
+    root.is_file()
+}
+""" },
+]

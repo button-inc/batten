@@ -1,0 +1,120 @@
+requires = "^1.18"
+summary = "the functions the run's unit stores put over clippy's limit of seven arguments (AU31): the stores join the pair or tuple the function already takes with the filesystem, or come from the parse cache a function already holds"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  # Beside a definition: its own calls, at the definition's position.
+  { primitive = "join-tuple-argument", functions = [
+    "run_divergence",
+    "run_nonverdict",
+    "mint",
+    "append_all",
+  ], first = "stores" },
+  # Elsewhere: the qualified calls, the stores leading.
+  { primitive = "join-tuple-argument", functions = [
+    "crate::ci_signal::run_divergence",
+    "crate::ci_signal::run_nonverdict",
+    "claim::mint",
+    "crate::claim::mint",
+    "batten::claim::mint",
+    "crate::recorder::append_all",
+  ], first = "stores", at = 0 },
+  { primitive = "pair-arguments", functions = [
+    "replay_proposing",
+    "verify_raced",
+    "run_outdated",
+    "record_decided_mechanisms",
+  ], pair = [
+    "stores",
+    "files",
+  ] },
+  { primitive = "pair-arguments", functions = [
+    "land::replay_proposing",
+    "land::verify_raced",
+    "batten::land::verify_raced",
+    "super::record_decided_mechanisms",
+  ], pair = [
+    "stores",
+    "files",
+  ], at = [
+    0,
+    1,
+  ] },
+  # A function already holding the run's parse cache reads the stores from it.
+  { primitive = "drop-leading-argument", functions = [
+    "run_receipt",
+    "run_the_step",
+  ], only = [
+    "stores: &dyn batten_facts::unit_store::Stores",
+    "&batten_facts::unit_store::OnDisk",
+    "stores",
+    "cache.stores()",
+  ] },
+  { primitive = "bind-at-entry", within = [
+    "run_receipt",
+  ], statement = "let stores = cache.stores();" },
+  { primitive = "bind-at-entry", within = [
+    "run_the_step",
+  ], statement = "let stores = asked.cache.stores();" },
+]
+
+[[fixtures]]
+before = """
+// mint(stores, (files, receipts), branch) in a comment stays
+pub fn mint(stores: &dyn Stores, (files, receipts): (&dyn Files, &Path), branch: &str) -> R {
+    let note = "mint(s, (f, r), b)";
+    other::mint(s, (f, r), b);
+    held.mint(s, (f, r), b);
+    mint(stores, (files, receipts), branch)
+}
+"""
+after = """
+// mint(stores, (files, receipts), branch) in a comment stays
+pub fn mint((stores, files, receipts): (&dyn Stores, &dyn Files, &Path), branch: &str) -> R {
+    let note = "mint(s, (f, r), b)";
+    other::mint(s, (f, r), b);
+    held.mint(s, (f, r), b);
+    mint((stores, files, receipts), branch)
+}
+"""
+
+[[fixtures]]
+before = """
+fn run_outdated(stores: &dyn Stores, files: &dyn Files, notice: bool) -> R {
+    let note = "run_outdated(s, f, n)";
+    engine_outdated(stores, files)
+}
+fn run_engine(cache: &ParseCache) -> R {
+    run_outdated(cache.stores(), cache.files(), true)
+}
+"""
+after = """
+fn run_outdated((stores, files): (&dyn Stores, &dyn Files), notice: bool) -> R {
+    let note = "run_outdated(s, f, n)";
+    engine_outdated(stores, files)
+}
+fn run_engine(cache: &ParseCache) -> R {
+    run_outdated((cache.stores(), cache.files()), true)
+}
+"""
+
+[[fixtures]]
+before = """
+fn run_receipt(stores: &dyn batten_facts::unit_store::Stores, (cache, fixture): (&ParseCache, &Fixture), root: &Path) -> R {
+    record(stores, root)
+}
+fn dispatch(cache: &ParseCache) -> R {
+    let note = "run_receipt(cache.stores(), (cache, f), r)";
+    run_receipt(cache.stores(), (cache, &f), root)
+}
+"""
+after = """
+fn run_receipt((cache, fixture): (&ParseCache, &Fixture), root: &Path) -> R {
+    let stores = cache.stores();
+    record(stores, root)
+}
+fn dispatch(cache: &ParseCache) -> R {
+    let note = "run_receipt(cache.stores(), (cache, f), r)";
+    run_receipt((cache, &f), root)
+}
+"""

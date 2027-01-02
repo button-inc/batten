@@ -1,0 +1,93 @@
+requires = "^1.22"
+summary = "The policy bytecode cache is placed under the run's state root (CLOUD-2904 AU30): `cache_path`, `checked_path`, `read_checked`, `write_checked`, `compile_for`, `with_bytecode` and `compile_shipped` take `env`; `load_checked` hands its `Loading`'s, and the suite program's load keeps the process slot until its own ring"
+edition = "2024"
+roots = ["crates/batten/src/policy.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "cache_path",
+    "checked_path",
+    "read_checked",
+    "write_checked",
+    "compile_for",
+    "with_bytecode",
+    "compile_shipped",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "read_checked",
+    "compile_for",
+    "write_checked",
+  ], from = [
+    "env",
+  ], to = "loading.env", within = [
+    "load_checked",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "cache_path",
+  ], from = [
+    "env",
+  ], to = "&batten_ambient::host::current().unwrap_or_default()", within = [
+    "load",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn load_checked(stores: &dyn Stores, loading: &Loading<'_>, rule: &Rule) -> Result<Bundle> {
+    read_checked(stores, loading.root, rule);
+    compile_for(stores, loading.root, rule);
+    write_checked(stores, loading.root, rule);
+}
+fn compile_for(stores: &dyn Stores, root: &Path, id: &str) -> Result<Bundle> {
+    Ok(with_bytecode(stores, root, id))
+}
+fn with_bytecode(stores: &dyn Stores, root: &Path, id: &str) -> Bundle {
+    let path = cache_path(root, &key);
+    let note = "cache_path(root, &key)";
+}
+fn cache_path(root: &Path, id: &str) -> Option<PathBuf> {
+    None
+}
+impl SuiteProgram {
+    fn load(stores: &dyn Stores, root: Option<&Path>) -> Self {
+        let path = root.and_then(|root| cache_path(root, &format!("{key}\\0suite")));
+    }
+}
+fn read_checked(stores: &dyn Stores, root: &Path, rule: &Rule) {}
+fn write_checked(stores: &dyn Stores, root: &Path, rule: &Rule) {}
+#[cfg(test)]
+mod tests {
+    fn hot(root: &Path, id: &str) -> Bundle {
+        compile_for(&OnDisk, root, id).unwrap()
+    }
+}
+"""
+after = """
+fn load_checked(stores: &dyn Stores, loading: &Loading<'_>, rule: &Rule) -> Result<Bundle> {
+    read_checked(loading.env, stores, loading.root, rule);
+    compile_for(loading.env, stores, loading.root, rule);
+    write_checked(loading.env, stores, loading.root, rule);
+}
+fn compile_for(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, id: &str) -> Result<Bundle> {
+    Ok(with_bytecode(env, stores, root, id))
+}
+fn with_bytecode(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, id: &str) -> Bundle {
+    let path = cache_path(env, root, &key);
+    let note = "cache_path(root, &key)";
+}
+fn cache_path(env: &batten_ambient::host::HostEnv, root: &Path, id: &str) -> Option<PathBuf> {
+    None
+}
+impl SuiteProgram {
+    fn load(stores: &dyn Stores, root: Option<&Path>) -> Self {
+        let path = root.and_then(|root| cache_path(&batten_ambient::host::current().unwrap_or_default(), root, &format!("{key}\\0suite")));
+    }
+}
+fn read_checked(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, rule: &Rule) {}
+fn write_checked(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, rule: &Rule) {}
+#[cfg(test)]
+mod tests {
+    fn hot(root: &Path, id: &str) -> Bundle {
+        compile_for(&batten_ambient::host::HostEnv::default(), &OnDisk, root, id).unwrap()
+    }
+}
+"""

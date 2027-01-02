@@ -1,0 +1,41 @@
+requires = "^1.29"
+summary = "A step's observed-reads record is kept on the run's filesystem (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/src/step.rs"]
+steps = [
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "files", within = [
+    "keep_observed",
+    "observed_holds",
+  ] },
+  { primitive = "respell-expression", from = "&crate::fsio::disk::Disk", to = "cache.files()", within = [
+    "observed_paths",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn observed_holds(files: &dyn Files) -> bool {
+    keyed_read(&crate::fsio::disk::Disk, "&crate::fsio::disk::Disk")
+}
+
+fn observed_paths(cache: &ParseCache) -> bool {
+    keyed_read(&crate::fsio::disk::Disk, "a")
+}
+
+fn red_to_supervisor(cache: &ParseCache) -> bool {
+    keyed_read(&crate::fsio::disk::Disk, "a")
+}
+"""
+after = """
+fn observed_holds(files: &dyn Files) -> bool {
+    keyed_read(files, "&crate::fsio::disk::Disk")
+}
+
+fn observed_paths(cache: &ParseCache) -> bool {
+    keyed_read(cache.files(), "a")
+}
+
+fn red_to_supervisor(cache: &ParseCache) -> bool {
+    keyed_read(&crate::fsio::disk::Disk, "a")
+}
+"""

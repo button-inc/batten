@@ -1,0 +1,67 @@
+requires = "^1.18"
+summary = "a census's per-case selection parts are collected on the run's `Sources` (CLOUD-2904 AU30): `key_reads`, `selection_digest` and `note_part` take the tree value every digest is taken over, so no process slot gathers one run's parts into another's census"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "key_reads",
+    "selection_digest",
+  ], param = "root: &Sources", arg = "root", test_arg = "&super::Sources::new(std::path::Path::new(\".\"))" },
+  { primitive = "add-leading-argument", functions = [
+    "note_part",
+  ], param = "root: &Sources", arg = "root", test_arg = "&super::Sources::new(std::path::Path::new(\".\"))" },
+]
+
+[[fixtures]]
+before = """
+fn key_reads(hasher: &mut Hasher, depends: &Depends<'_>, case: &Case) {
+    note_part(case, "read", hasher);
+}
+
+fn selection_digest(index: &Index, case: &Case) -> Option<String> {
+    let hasher = Hasher::new();
+    note_part(case, "base", &hasher);
+    None
+}
+
+fn note_part(case: &Case, name: &'static str, hasher: &Hasher) {}
+
+pub fn case_digests(root: &Sources, depends: &Depends<'_>, case: &Case) {
+    let note = "note_part(case, \\"x\\", hasher)"; // a decoy in a string
+    // key_reads(&mut hasher, depends, case) in a comment
+    let mut hasher = Hasher::new();
+    key_reads(&mut hasher, depends, case);
+    note_part(case, "ran", &hasher);
+    other::note_part(case, "ran", &hasher);
+}
+
+fn test_digests_in(root: &Sources, index: &Index, case: &Case) {
+    let digest = selection_digest(index, case);
+}
+"""
+after = """
+fn key_reads(root: &Sources, hasher: &mut Hasher, depends: &Depends<'_>, case: &Case) {
+    note_part(root, case, "read", hasher);
+}
+
+fn selection_digest(root: &Sources, index: &Index, case: &Case) -> Option<String> {
+    let hasher = Hasher::new();
+    note_part(root, case, "base", &hasher);
+    None
+}
+
+fn note_part(root: &Sources, case: &Case, name: &'static str, hasher: &Hasher) {}
+
+pub fn case_digests(root: &Sources, depends: &Depends<'_>, case: &Case) {
+    let note = "note_part(case, \\"x\\", hasher)"; // a decoy in a string
+    // key_reads(&mut hasher, depends, case) in a comment
+    let mut hasher = Hasher::new();
+    key_reads(root, &mut hasher, depends, case);
+    note_part(root, case, "ran", &hasher);
+    other::note_part(case, "ran", &hasher);
+}
+
+fn test_digests_in(root: &Sources, index: &Index, case: &Case) {
+    let digest = selection_digest(root, index, case);
+}
+"""

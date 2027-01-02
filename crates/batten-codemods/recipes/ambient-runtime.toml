@@ -1,0 +1,13 @@
+requires = "^1.2"
+summary = "the shared completion runtime and the off-clock pool are `batten_ambient`'s doors, not `batten_fsio`'s (CLOUD-3135)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-ambient/"]
+roots = ["crates/"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "batten_fsio::stream::runtime", to = "batten_ambient::runtime::shared" },
+  { primitive = "rewrite-token-paths", from = "crate::fsio::stream::runtime", to = "batten_ambient::runtime::shared" },
+  { primitive = "rewrite-token-paths", from = "batten_fsio::stream::off_clock", to = "batten_ambient::reactor::off_clock" },
+]
+fixtures = [
+  { before = "fn f() { let r = batten_fsio::stream::runtime(); }\n", after = "fn f() { let r = batten_ambient::runtime::shared(); }\n" },
+]

@@ -1,0 +1,33 @@
+requires = "^1.7"
+summary = "A directory removed through the run's filesystem is named by any path form (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/perf.rs",
+]
+steps = [
+  { primitive = "rename-method-calls", from = "remove_dir_all", to = "remove_dir_all_at" },
+  { primitive = "import-for-calls", item = "use crate::fsio::files::FilesAt as _;", method = "remove_dir_all_at" },
+]
+fixtures = [
+  { before = """
+use std::path::Path;
+use crate::fsio::files::FilesAt as _;
+
+fn clear(files: &dyn crate::fsio::files::Files, state: &Path) {
+    let s = "files.remove_dir_all(state)";
+    std::fs::remove_dir_all(state).ok();
+    files.remove_dir_all(state.join("ran")).ok();
+}
+""", after = """
+use std::path::Path;
+use crate::fsio::files::FilesAt as _;
+
+fn clear(files: &dyn crate::fsio::files::Files, state: &Path) {
+    let s = "files.remove_dir_all(state)";
+    std::fs::remove_dir_all(state).ok();
+    files.remove_dir_all_at(state.join("ran")).ok();
+}
+""" },
+]

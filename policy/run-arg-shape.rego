@@ -25,8 +25,8 @@
 #
 # NO INLINE REGEX, on `cfg-gated-test.rego`'s precedent: every test is a string
 # builtin over one line.
-#MUTANT-SUITE crates/batten/tests/it/run_arg_shape.rs
-#MUTANT bare-body-arg-admitted|s@^\tnot function_shaped(line)$@\tfalse@|a_bare_body_reading_its_first_argument_is_refused
+#MUTANT-SUITE policy:policy/run-arg-shape.rego
+#MUTANT bare-body-arg-admitted|s@^\tnot function_shaped(line)$@\tfalse@|test_a_bare_dollar_one_is_refused
 package batten
 
 import rego.v1
@@ -47,7 +47,7 @@ reads_positional(line) if {
 # shape whose appended words become arguments.
 function_shaped(line) if {
 	rest := substring(trim_space(line), count(run_prefix), -1)
-	head := split(rest, " ")[0]
+	head = split(rest, " ")[0]
 	endswith(head, "()")
 }
 

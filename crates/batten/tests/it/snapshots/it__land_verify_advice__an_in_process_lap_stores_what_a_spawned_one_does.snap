@@ -1,0 +1,5 @@
+---
+source: crates/batten/tests/it/land_verify_advice.rs
+expression: "gate_log_view(&spawned_said).replace(&*spawned_dir.to_string_lossy(),\n\"<checkout>\").lines().filter(|line|\nline.contains(\"payload-line-from-the-gate\")).collect::<Vec<_>>().join(\"\\n\")"
+---
+payload-line-from-the-gate

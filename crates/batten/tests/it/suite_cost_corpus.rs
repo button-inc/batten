@@ -16,7 +16,7 @@
 //! as mechanism — a consumer with a bats lane still has a report to read — and
 //! this tier keeps holding it to the report it reads and the path it writes.
 //
-// carried: mise-tasks/suite-bench.sh crates/batten/src/suites.rs kind:verb crates/batten/tests/it/suite_cost_corpus.rs runs:batten+record+suites
+// carried: mise-tasks/suite-bench.sh crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/suite_cost_corpus.rs runs:batten+record+suites
 //
 // THE HISTORICAL LEDGER, KEPT AS WRITTEN. The rows below record where the retired
 // shell gate's cases went under CLOUD-1753; the module they name retired under
@@ -38,8 +38,8 @@
 // carried: "a corpus with no rows is could-not-look, not an empty suite set" policy/suite-cost-corpus.rego
 // carried: "no tracked suite at all is could-not-look" policy/suite-cost-corpus.rego
 // carried: "output is a pointer — no duration is echoed" policy/suite-cost-corpus.rego
-// carried: "a report naming a suite the tree does not track is could-not-look" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/suite_cost_corpus.rs runs:batten+record+suites
-// carried: "a report naming only tracked suites derives a corpus" crates/batten/src/suites.rs kind:verb crates/batten/tests/it/suite_cost_corpus.rs runs:batten+record+suites
+// carried: "a report naming a suite the tree does not track is could-not-look" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/suite_cost_corpus.rs runs:batten+record+suites
+// carried: "a report naming only tracked suites derives a corpus" crates/batten-base/src/suites.rs kind:verb crates/batten/tests/it/suite_cost_corpus.rs runs:batten+record+suites
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -63,8 +63,7 @@ fn bench(name: &str, suites: &[&str]) -> PathBuf {
     for suite in suites {
         common::write(&dir.join("tests"), suite, "#!/usr/bin/env bats\n");
     }
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 
@@ -84,7 +83,7 @@ fn record(dir: &Path, write: bool) -> Output {
     }
     command
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten record suites")
 }
 
@@ -153,7 +152,7 @@ fn the_producer_writes_the_corpus_at_the_path_it_declares() {
     report(&dir, &[("a.bats", "3.0"), ("b.bats", "1.0")]);
     let written = record(&dir, true);
     assert_eq!(written.status.code(), Some(0), "{}", said(&written));
-    let corpus = std::fs::read_to_string(dir.join(batten::suites::CORPUS))
+    let corpus = batten::fsio::stream::source_text(dir.join(batten::suites::CORPUS))
         .expect("the corpus is written where the producer declares it");
     assert!(corpus.contains("`tests/a.bats`"), "{corpus}");
     assert!(corpus.contains("`tests/b.bats`"), "{corpus}");

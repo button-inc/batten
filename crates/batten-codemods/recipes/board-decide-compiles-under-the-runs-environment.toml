@@ -1,0 +1,48 @@
+requires = "^1.22"
+summary = "A board check compiles its shipped preset under the run's environment (CLOUD-2904 AU30): `board_check::decide` takes `env`, handed `&declared.cache.env()` by its verbs and a default environment by its cases, and hands it to `policy::compile_shipped`"
+edition = "2024"
+roots = ["crates/batten/src/board_check.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "decide",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&declared.cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "add-leading-argument", functions = [
+    "crate::policy::compile_shipped",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+]
+
+[[fixtures]]
+before = """
+pub fn run(declared: &Declared<'_>) {
+    decide(declared.cache.stores(), declared.root, CITES, &lines);
+    let note = "decide(stores, root)";
+}
+fn decide(stores: &dyn Stores, root: &Path, family: &str) -> Result<Decided, String> {
+    let bundle = crate::policy::compile_shipped(stores, root, PRESET, &narrowed)
+        .or_else(|_| crate::policy::compile_shipped(stores, root, PRESET, &all));
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        super::decide(&OnDisk, &root, super::GRAPH, &[]).unwrap();
+    }
+}
+"""
+after = """
+pub fn run(declared: &Declared<'_>) {
+    decide(&declared.cache.env(), declared.cache.stores(), declared.root, CITES, &lines);
+    let note = "decide(stores, root)";
+}
+fn decide(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, root: &Path, family: &str) -> Result<Decided, String> {
+    let bundle = crate::policy::compile_shipped(env, stores, root, PRESET, &narrowed)
+        .or_else(|_| crate::policy::compile_shipped(env, stores, root, PRESET, &all));
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_case() {
+        super::decide(&batten_ambient::host::HostEnv::default(), &OnDisk, &root, super::GRAPH, &[]).unwrap();
+    }
+}
+"""

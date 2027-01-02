@@ -28,7 +28,11 @@ concurrency:
 permissions: {}
 
 env:
-  # Restores locked installs, which `[settings] lockfile = false` turns off
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
+  # Keeps locked installs, which `[settings] lockfile = false` turned off before CLOUD-2881,
   # along with the install-time write it exists to deny (CLOUD-223). A runner
   # should install locked, and its checkout is disposable, so a write here
   # costs nothing; the clone being protected is a developer's.
@@ -54,3 +58,16 @@ jobs:
       # The lockfile rewrite this performs is fine here and only here: the
       # checkout is disposable, and no commit is being judged by it.
       - run: mise run lock-check
+      # Currency of the pins themselves (CLOUD-2980), red apart from lock-check.
+      # The cache is ci.yml's warm x64 build, restored and never saved:
+      # `{{vars.batten}}` is `cargo run` when BATTEN_BIN is unset.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ !cancelled() }}
+        with:
+          shared-key: ci-
+          save-if: false
+      # The token keeps `aqua:`/`github:` lookups from a 403, which would exit 3.
+      - run: mise run tools-current
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

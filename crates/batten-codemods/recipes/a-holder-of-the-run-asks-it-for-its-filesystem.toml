@@ -1,0 +1,102 @@
+requires = "^1.11"
+summary = "A function holding the run asks it for its filesystem, never a second argument (AU31, CLOUD-2904)"
+edition = "2024"
+roots = [
+  "crates/batten/src/land.rs",
+  "crates/batten/src/lib.rs",
+  "crates/batten/src/mutate.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/step.rs",
+  "crates/batten/tests",
+]
+steps = [
+  { primitive = "drop-leading-argument", functions = [
+    "publish_at_entry",
+    "verify",
+    "run_forge_intake",
+    "intake_one",
+    "run_forge_poll",
+    "forge_round",
+    "run_land_on",
+    "run_land_lap",
+    "publish_at_landing_entry",
+    "run_land_verify_gate",
+    "run_declared_sweep",
+    "run_hook",
+    "adjudicate_payload_promoted",
+    "dispatch_envelope",
+    "fill_turn_advice",
+    "record_absent_response",
+    "build_if_owed",
+    "sweep_shard",
+    "select",
+    "held_census_over",
+    "suite_watched",
+    "record_reach",
+    "sweep",
+    "reached",
+    "run_step_once",
+    "run_session",
+    "land::publish_at_entry",
+    "land::verify",
+    "batten::land::verify",
+    "mutate::schema::sweep",
+    "mutate::resume::held_census_over",
+    "mutate::sweep_shard",
+    "super::select",
+    "batten::adjudicate_payload_promoted",
+  ], only = [
+    "files",
+    "cache.files()",
+    "&batten_fsio::disk::Disk",
+    "&batten::fsio::disk::Disk",
+    "files: &dyn crate::fsio::files::Files",
+  ] },
+  { primitive = "respell-expression", from = "files", to = "cache.files()", within = [
+    "publish_at_entry",
+    "verify",
+    "run_forge_intake",
+    "intake_one",
+    "run_forge_poll",
+    "forge_round",
+    "run_land_on",
+    "run_land_lap",
+    "publish_at_landing_entry",
+    "run_land_verify_gate",
+    "run_declared_sweep",
+    "run_hook",
+    "adjudicate_payload_promoted",
+    "dispatch_envelope",
+    "fill_turn_advice",
+    "record_absent_response",
+    "sweep_shard",
+    "select",
+    "held_census_over",
+    "suite_watched",
+    "reached",
+    "run_step_once",
+  ] },
+  { primitive = "respell-expression", from = "files", to = "parse_cache.files()", within = [
+    "run_session",
+  ] },
+]
+fixtures = [
+  { before = """
+fn run_hook(files: &dyn crate::fsio::files::Files, cache: &ParseCache, root: &Path) -> bool {
+    let s = "run_hook(files, cache)";
+    files.is_file(root) && note(files, root) && settings.files.is_empty()
+}
+fn other(files: &dyn crate::fsio::files::Files, cache: &ParseCache) -> bool {
+    run_hook(cache.files(), cache, here) || run_hook(cache, here) || files.is_file(here)
+}
+""", after = """
+fn run_hook(cache: &ParseCache, root: &Path) -> bool {
+    let s = "run_hook(files, cache)";
+    cache.files().is_file(root) && note(cache.files(), root) && settings.files.is_empty()
+}
+fn other(files: &dyn crate::fsio::files::Files, cache: &ParseCache) -> bool {
+    run_hook(cache, here) || run_hook(cache, here) || files.is_file(here)
+}
+""" },
+]

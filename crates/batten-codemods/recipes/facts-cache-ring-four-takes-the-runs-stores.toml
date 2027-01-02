@@ -1,0 +1,41 @@
+requires = "^1.18"
+summary = "The facts cache's readers three steps out (the hook's extracted facts and unread-session block, a policy load and compile, a reading's counted and measured acquisition, the ratchets at the call and their counter states) take where the run keeps its unit stores (AU31)"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "extracted_facts",
+    "unread_session_block",
+    "load_from",
+    "crate::policy::load_from",
+    "compile_for",
+    "compile_cached",
+    "acquire_counted",
+    "acquire_declared_measured",
+    "ratchets_at_call",
+    "rules::ratchets_at_call",
+    "counter_states",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn compile_for(rule: &Rule) -> Option<Compiled> {
+    let note = "compile_for(rule)"; // a decoy in a string
+    compile_cached(rule).or_else(|| other::compile_cached(rule))
+}
+fn case(cache: &ParseCache, rule: &Rule) -> bool {
+    // compile_for(rule) in a comment
+    compile_for(rule).is_some()
+}
+"""
+after = """
+fn compile_for(stores: &dyn batten_facts::unit_store::Stores, rule: &Rule) -> Option<Compiled> {
+    let note = "compile_for(rule)"; // a decoy in a string
+    compile_cached(stores, rule).or_else(|| other::compile_cached(rule))
+}
+fn case(cache: &ParseCache, rule: &Rule) -> bool {
+    // compile_for(rule) in a comment
+    compile_for(stores, rule).is_some()
+}
+"""

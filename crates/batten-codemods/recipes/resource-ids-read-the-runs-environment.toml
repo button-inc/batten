@@ -1,0 +1,81 @@
+requires = "^1.22"
+summary = "A checkout's content ids are read from the index the run's environment names (CLOUD-2904 AU30): `schema::resource_ids` takes `env`, handed `&cache.env()` by the holders of the run's cache, the environment the others already hold, and a default environment by its cases"
+edition = "2024"
+roots = [
+  "crates/batten/src/mutate/schema.rs",
+  "crates/batten/src/mutate/resume.rs",
+  "crates/batten/src/replay.rs",
+  "crates/batten/src/lap_tree.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "resource_ids",
+    "schema::resource_ids",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "schema::resource_ids",
+  ], from = [
+    "&cache.env()",
+  ], to = "env", within = [
+    "moved_since_start",
+    "stood_digest",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "resource_ids",
+  ], from = [
+    "&cache.env()",
+  ], to = "host_env", within = [
+    "stable_resources",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::index_facts",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "resource_ids",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn resource_ids(live: &WorktreeRoot) -> Result<BTreeMap<String, String>> {
+    for fact in crate::git::index_facts(&batten_ambient::host::current().unwrap_or_default(), live, &[]) {}
+}
+pub fn journaled(cache: &ParseCache, tree: &WorktreeRoot) {
+    let resources = schema::resource_ids(tree)?;
+    let note = "schema::resource_ids(tree)";
+}
+pub fn moved_since_start(env: &HostEnv, tree: &WorktreeRoot) {
+    Ok(moved(&start, &schema::resource_ids(tree)?))
+}
+fn stood_digest(env: &HostEnv, tree: &WorktreeRoot) -> Option<String> {
+    let ids = schema::resource_ids(tree).ok()?;
+}
+fn stable_resources(host_env: &HostEnv, tree: &WorktreeRoot) {
+    let ids = resource_ids(tree)?;
+}
+fn other_ids(tree: &WorktreeRoot) {
+    crate::git::index_facts(&batten_ambient::host::current().unwrap_or_default(), tree, &[]);
+}
+"""
+after = """
+pub fn resource_ids(env: &batten_ambient::host::HostEnv, live: &WorktreeRoot) -> Result<BTreeMap<String, String>> {
+    for fact in crate::git::index_facts(env, live, &[]) {}
+}
+pub fn journaled(cache: &ParseCache, tree: &WorktreeRoot) {
+    let resources = schema::resource_ids(&cache.env(), tree)?;
+    let note = "schema::resource_ids(tree)";
+}
+pub fn moved_since_start(env: &HostEnv, tree: &WorktreeRoot) {
+    Ok(moved(&start, &schema::resource_ids(env, tree)?))
+}
+fn stood_digest(env: &HostEnv, tree: &WorktreeRoot) -> Option<String> {
+    let ids = schema::resource_ids(env, tree).ok()?;
+}
+fn stable_resources(host_env: &HostEnv, tree: &WorktreeRoot) {
+    let ids = resource_ids(host_env, tree)?;
+}
+fn other_ids(tree: &WorktreeRoot) {
+    crate::git::index_facts(&batten_ambient::host::current().unwrap_or_default(), tree, &[]);
+}
+"""

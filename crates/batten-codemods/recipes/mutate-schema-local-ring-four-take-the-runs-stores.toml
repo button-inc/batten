@@ -1,0 +1,32 @@
+requires = "^1.18"
+summary = "The fourth ring's names other modules also define (`restore`, `finished`, `reached`, `judge_all`) take where the run keeps its unit stores (AU31), only inside `mutate/schema.rs`, where each name means the sweep's own function"
+edition = "2024"
+roots = ["crates/batten/src/mutate/schema.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "restore",
+    "finished",
+    "reached",
+    "judge_all",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+fn finished(dir: &Path) -> bool {
+    units_of(stores, dir, false).is_some()
+}
+fn done(dirs: &[PathBuf]) -> usize {
+    let note = "finished(dir)"; // a decoy in a string
+    dirs.iter().filter(|dir| finished(dir)).count() + usize::from(run.finished())
+}
+"""
+after = """
+fn finished(stores: &dyn batten_facts::unit_store::Stores, dir: &Path) -> bool {
+    units_of(stores, dir, false).is_some()
+}
+fn done(dirs: &[PathBuf]) -> usize {
+    let note = "finished(dir)"; // a decoy in a string
+    dirs.iter().filter(|dir| finished(stores, dir)).count() + usize::from(run.finished())
+}
+"""

@@ -42,7 +42,7 @@ fn timing_self(budget: u64, slack: u64, loose: u64) -> String {
     format!(
         "command = ['{}', '--version']\nruns = 3\nbudget_seconds = {budget}\n\
          slack_seconds = {slack}\nloose_factor = {loose}\n",
-        env!("CARGO_BIN_EXE_batten")
+        common::batten_exe()
     )
 }
 

@@ -1,0 +1,63 @@
+requires = "^1.22"
+summary = "A session setup's git directory is found under the run's environment: `session_setup::git_dir_of` takes `env`, every hook and verb reader hands its cache's (CLOUD-2904 AU30)"
+edition = "2024"
+roots = [
+  "crates/batten/src",
+  "crates/batten/tests",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "git_dir_of",
+    "session_setup::git_dir_of",
+    "crate::session_setup::git_dir_of",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&batten_ambient::host::current().unwrap_or_default()", test_arg = "&batten_ambient::host::current().unwrap_or_default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::store_git_dir",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "git_dir_of",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "session_setup::git_dir_of",
+    "crate::session_setup::git_dir_of",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "&cache.env()", within = [
+    "session_setup_home",
+    "session_setup_owed",
+    "run_session_setup",
+    "session_parent_for",
+    "install_pending_for",
+    "state_repo_for",
+    "annotate_peer_messages",
+    "prepare_session_setup",
+    "surface_session_setup",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn git_dir_of(root: &Path) -> Option<PathBuf> {
+    let note = "crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root).ok()
+}
+fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
+    session_setup::git_dir_of(root).is_some()
+}
+fn elsewhere(root: &Path) -> bool {
+    session_setup::git_dir_of(root).is_some()
+}
+"""
+after = """
+pub fn git_dir_of(env: &batten_ambient::host::HostEnv, root: &Path) -> Option<PathBuf> {
+    let note = "crate::git::store_git_dir(&batten_ambient::host::current().unwrap_or_default(), root)";
+    crate::git::store_git_dir(env, root).ok()
+}
+fn session_setup_owed(cache: &config::ParseCache, root: &Path) -> bool {
+    session_setup::git_dir_of(&cache.env(), root).is_some()
+}
+fn elsewhere(root: &Path) -> bool {
+    session_setup::git_dir_of(&batten_ambient::host::current().unwrap_or_default(), root).is_some()
+}
+"""

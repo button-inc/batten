@@ -14,7 +14,8 @@ use crate::common;
 
 /// One committed file's text.
 fn read(path: &str) -> String {
-    std::fs::read_to_string(common::at_root(path)).unwrap_or_else(|_| panic!("{path} is committed"))
+    batten::fsio::stream::source_text(common::at_root(path))
+        .unwrap_or_else(|_| panic!("{path} is committed"))
 }
 
 /// The job keyed `key` in the workflow at `path`.

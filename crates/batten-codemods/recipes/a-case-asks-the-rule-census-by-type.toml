@@ -1,0 +1,22 @@
+requires = "^1.23"
+summary = "A case reads the run's rule census and pin memo by their types (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten/tests/it"]
+steps = [
+  { primitive = "rewrite-token-paths", from = "rule_census", to = "memo::<batten::rules::RuleCensus>" },
+  { primitive = "rewrite-token-paths", from = "pins_memo", to = "memo::<std::sync::Mutex<batten::pinned::Memo>>" },
+]
+
+[[fixtures]]
+before = """
+fn cost(cache: &ParseCache) {
+    let note = "cache.rule_census()"; // cache.rule_census()
+    let costs = cache.rule_census().costs();
+}
+"""
+after = """
+fn cost(cache: &ParseCache) {
+    let note = "cache.rule_census()"; // cache.rule_census()
+    let costs = cache.memo::<batten::rules::RuleCensus>().costs();
+}
+"""

@@ -1,0 +1,44 @@
+requires = "^1.2"
+summary = "every `ra_ap_syntax` parse goes through `batten_facts::source::rust_parse`, the one lossless parse (CLOUD-1008)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-facts/src/source.rs"]
+roots = ["crates/"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "SourceFile::parse",
+    "ra_ap_syntax::SourceFile::parse",
+  ], to = "batten_facts::source::rust_parse" },
+]
+# Decoys a text splice gets wrong: the call in a string, a comment, a `use`,
+# and a longer path. Each edition argument is kept; the second fixture is the
+# rewrite run again, which changes nothing.
+fixtures = [
+  { before = '''
+use ra_ap_syntax::SourceFile;
+// SourceFile::parse(x, e) is the old spelling
+fn a(text: &str) {
+    let s = "SourceFile::parse(text, e)";
+    let one = SourceFile::parse(text, ra_ap_syntax::Edition::Edition2024);
+    let two = ra_ap_syntax::SourceFile::parse(text, ra_ap_syntax::Edition::Edition2021);
+    let longer = SourceFile::parse_with_errors(text);
+}
+''', after = '''
+use ra_ap_syntax::SourceFile;
+// SourceFile::parse(x, e) is the old spelling
+fn a(text: &str) {
+    let s = "SourceFile::parse(text, e)";
+    let one = batten_facts::source::rust_parse(text, ra_ap_syntax::Edition::Edition2024);
+    let two = batten_facts::source::rust_parse(text, ra_ap_syntax::Edition::Edition2021);
+    let longer = SourceFile::parse_with_errors(text);
+}
+''' },
+  { before = '''
+fn a(text: &str) {
+    let one = batten_facts::source::rust_parse(text, ra_ap_syntax::Edition::Edition2024);
+}
+''', after = '''
+fn a(text: &str) {
+    let one = batten_facts::source::rust_parse(text, ra_ap_syntax::Edition::Edition2024);
+}
+''' },
+]

@@ -44,11 +44,9 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common;
-
-use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::Stdio;
+
+use crate::common;
 
 const FLIPPED: &str = "mcp__bbbbbbbb-5555-6666-7777-888888888888";
 const LINEAR: &str = "mcp__aaaaaaaa-1111-2222-3333-444444444444";
@@ -81,6 +79,8 @@ const SETTINGS: &str = r#"{"permissions":{
   "deny":["mcp__Claude_Code_Remote__send_later"]
 }}"#;
 
+/// A repository on disk: the resolver roots itself on the git repository its
+/// directory is in, and git's own files are git's to read.
 struct Fixture {
     dir: PathBuf,
 }
@@ -114,21 +114,13 @@ impl Fixture {
 
     /// `mcp grant` with exactly the arguments given.
     fn run_raw(&self, args: &[&str], stdin: &str) -> (Option<i32>, String, String) {
-        let mut child = common::batten()
+        let out = common::in_process()
             .current_dir(&self.dir)
             .args(["mcp", "grant"])
             .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn the resolver");
-        let _ = child
-            .stdin
-            .take()
-            .expect("stdin")
-            .write_all(stdin.as_bytes());
-        let out = child.wait_with_output().expect("run the resolver");
+            .stdin_text(stdin)
+            .streamed_output()
+            .expect("run the resolver");
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stdout).trim_end().to_owned(),
@@ -150,7 +142,7 @@ impl Fixture {
 }
 
 fn payload(tool: &str) -> String {
-    serde_json::json!({ "tool_name": tool }).to_string()
+    batten_facts::json::json!({ "tool_name": tool }).to_string()
 }
 
 #[test]

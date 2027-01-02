@@ -190,7 +190,7 @@ test_an_absent_source_answers_nothing if {
 		with data.batten.patterns as fixture_patterns
 }
 
-#MUTANT-SUITE crates/batten/tests/it/pr_partition_restated.rs
+#MUTANT-SUITE policy:policy/pr-partition-restated.rego
 # THE CASE NAME, NOT THE EXPRESSION (CLOUD-1445). This row's brackets were always
 # escaped correctly, so the mutation applied — and the first sweep still reported
 # `names-no-case`, because `a_matching_line_is_refused` is a case this suite does
@@ -207,5 +207,5 @@ test_an_absent_source_answers_nothing if {
 # The two faults were sequential rather than independent, which is why one sweep
 # could only ever show one of them: `mutate` resolves the case before it applies
 # the expression, so the second was unreachable while the first stood.
-#MUTANT partition-unread|s@\tregex.match(data.batten.patterns\["pr-partition-prose"\], line)@\tfalse@|a_unit_landing_separately_is_refused
-#MUTANT missing-channel-silent|s@\tcause == "unreadable"@\tfalse@|an_unreadable_source_is_reported_rather_than_passed
+#MUTANT partition-unread|s@\tregex.match(data.batten.patterns\["pr-partition-prose"\], line)@\tfalse@|test_a_matching_line_is_refused
+#MUTANT missing-channel-silent|s@\tcause == "unreadable"@\tfalse@|test_an_unreadable_source_is_reported_rather_than_passed

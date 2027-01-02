@@ -64,11 +64,11 @@ manifest_path := "Cargo.toml"
 bot_path := "renovate.json5"
 
 manifest_lines := lines if {
-	lines := input.tree.lines[manifest_path]
+	lines = input.tree.lines[manifest_path]
 }
 
 bot_lines := lines if {
-	lines := input.tree.lines[bot_path]
+	lines = input.tree.lines[bot_path]
 }
 
 unquoted(text) := replace(text, "\"", "")
@@ -186,7 +186,7 @@ rule_text(j) := concat("\n", [decommented(bot_lines[k]) |
 # package matcher used for grouping is not read as a cap mirror.
 withheld contains name if {
 	some j in rule_open
-	text := rule_text(j)
+	text = rule_text(j)
 	contains(text, "allowedVersions")
 	contains(text, "matchPackageNames")
 	after := substring(text, indexof(text, "matchPackageNames"), -1)
@@ -306,6 +306,6 @@ test_a_less_than_in_a_comment_is_not_a_cap if {
 	)
 }
 
-#MUTANT-SUITE crates/batten/tests/it/cap_drift.rs
-#MUTANT only-checks-cap-without-rule|s@^\tsome name in withheld$@\tsome name in capped@|the_half_lift_is_refused
-#MUTANT grouping-matcher-read-as-a-mirror|s@^\tcontains(text, "allowedVersions")$@\ttrue@|a_grouping_matcher_is_not_a_cap_mirror
+#MUTANT-SUITE policy:policy/cap-drift.rego
+#MUTANT only-checks-cap-without-rule|s@^\tsome name in withheld$@\tsome name in capped@|test_a_cap_with_no_withholding_rule_is_refused
+#MUTANT grouping-matcher-read-as-a-mirror|s@^\tcontains(text, "allowedVersions")$@\ttrue@|test_a_grouping_matcher_is_not_a_cap_mirror

@@ -82,7 +82,6 @@ run = ["mise-tasks/run-shape-guard.sh"]
 matcher = "Bash"
 timeout_ms = 8000
 owner = "CLOUD-613"
-expires = "2027-02-28"
 "#,
     );
     dir
@@ -138,7 +137,7 @@ impl Door {
 }
 
 fn envelope(command: &str, background: bool) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     let extra = if background {
         r#","run_in_background":true"#
     } else {
@@ -311,20 +310,8 @@ fn the_bypass_reaches_the_handler_through_the_door() {
         .current_dir(&dir)
         .args(["adjudicate", "--harness", "claude-code"])
         .env("BATTEN_RUN_SHAPE_BYPASS", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            child
-                .stdin
-                .as_mut()
-                .expect("stdin is piped")
-                .write_all(payload.as_bytes())?;
-            child.wait_with_output()
-        })
-        .expect("the binary runs");
+        .output_with_stdin(&payload)
+        .expect("the verb runs");
     let answer = Door {
         out: stdout(&outcome),
         err: stderr(&outcome),

@@ -1,0 +1,7 @@
+requires = "^1.2"
+summary = "a path through a `pub use crate::…` below a crate root names the item's home, and the shim goes private (CLOUD-2793)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/"]
+steps = []
+tree = [{ primitive = "respell-through-shims" }]

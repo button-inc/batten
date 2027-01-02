@@ -21,8 +21,8 @@
 #
 # A REFUSAL AT `Stop` IS ADVICE: `Stop` carries no verdict, so a `deny` here
 # reaches the nudge channel and never refuses a turn.
-#MUTANT-SUITE crates/batten/tests/it/stop_posture.rs
-#MUTANT deferral-key-unchecked|s@^\tnot keyed$@\ttrue@|a_turn_deferring_unfiled_work_is_refused_at_stop
+#MUTANT-SUITE policy:policy/turn-defer.rego
+#MUTANT deferral-key-unchecked|s@^\tnot keyed$@\ttrue@|test_a_deferral_without_a_key_is_refused
 
 # METADATA
 # description: |
@@ -40,14 +40,14 @@ rules contains "turn ship unnamed"
 default message := ""
 
 message := text if {
-	text := input.call["final-message"]
+	text = input.call["final-message"]
 	is_string(text)
 }
 
 elided := "ELIDED"
 
 # Fenced blocks before code spans: a fence contains backticks.
-#MUTANT defer-scrub-off-a-stop|s@^\tmessage != ""$@\ttrue@|off_a_stop_nothing_is_scrubbed
+#MUTANT defer-scrub-off-a-stop|s@^\tmessage != ""$@\ttrue@|test_off_a_stop_nothing_is_scrubbed
 scrubbed := s4 if {
 	# Nothing to scrub off a Stop: `stop-posture.rego`'s guard, for its measured
 	# reason (CLOUD-2341).

@@ -1,0 +1,46 @@
+requires = "^1.18"
+summary = "A policy load opens its compiled-bundle cache through where the run keeps its unit stores (AU31): every caller outside `policy.rs` hands its own to `policy::load`"
+edition = "2024"
+roots = ["crates/batten/src", "crates/batten/tests"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "policy::load",
+    "crate::policy::load",
+    "batten::policy::load",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+  { primitive = "respell-leading-argument", functions = [
+    "policy::load",
+    "crate::policy::load",
+  ], from = [
+    "stores",
+  ], to = "cache.stores()", within = [
+    "admission_anchor",
+    "run_static_inner",
+    "run_recorded",
+    "run_all_inner",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn bundles(files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    let note = "policy::load(files, root)"; // a decoy in a string
+    let config = config::load(files, root); // another module's load
+    crate::policy::load(files, root).unwrap_or_default()
+}
+fn load(files: &dyn Files) {
+    // policy::load(files) in a comment
+    let _ = loader.load(files);
+}
+"""
+after = """
+fn bundles(files: &dyn Files, root: &Path) -> Vec<Bundle> {
+    let note = "policy::load(files, root)"; // a decoy in a string
+    let config = config::load(files, root); // another module's load
+    crate::policy::load(stores, files, root).unwrap_or_default()
+}
+fn load(files: &dyn Files) {
+    // policy::load(files) in a comment
+    let _ = loader.load(files);
+}
+"""

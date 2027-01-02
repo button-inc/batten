@@ -1,0 +1,70 @@
+requires = "^1.22"
+summary = "A transcript tally's cache partition is under the run's state root (CLOUD-2904 AU30): `tally_appended` and `extracted_facts` take the run's environment, a holder of the run's cache hands `&cache.env()`"
+edition = "2024"
+roots = [
+  "crates/batten/src/transcript.rs",
+  "crates/batten/src/lib.rs",
+]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "tally_appended",
+    "transcript::tally_appended",
+    "extracted_facts",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default()" },
+  { primitive = "respell-leading-argument", functions = [
+    "transcript::tally_appended",
+    "extracted_facts",
+  ], from = [
+    "env",
+  ], to = "&cache.env()", within = [
+    "session_facts",
+    "unanswered_operator_block",
+    "idle_under_lap_block",
+  ] },
+]
+
+[[fixtures]]
+before = """
+pub fn tally_appended(stores: &dyn Stores, files: &dyn Files, path: &Path) -> Option<Tally> {
+    tally_under(stores, files, path)
+}
+fn session_facts(cache: &ParseCache, policy: &Policy, envelope: &Envelope) {
+    extracted_facts(cache.stores(), cache.files(), policy, envelope);
+}
+fn extracted_facts(stores: &dyn Stores, files: &dyn Files, policy: &Policy, envelope: &Envelope) {
+    transcript::tally_appended(stores, files, Path::new(path));
+}
+fn unread_session_block(cache: &ParseCache, (stores, files, env): (&dyn Stores, &dyn Files, &HostEnv)) {
+    let note = "transcript::tally_appended(stores, files, Path::new(source))";
+    transcript::tally_appended(stores, files, Path::new(source));
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tallies() {
+        tally_appended(&stores, &files, &path);
+    }
+}
+"""
+after = """
+pub fn tally_appended(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, files: &dyn Files, path: &Path) -> Option<Tally> {
+    tally_under(stores, files, path)
+}
+fn session_facts(cache: &ParseCache, policy: &Policy, envelope: &Envelope) {
+    extracted_facts(&cache.env(), cache.stores(), cache.files(), policy, envelope);
+}
+fn extracted_facts(env: &batten_ambient::host::HostEnv, stores: &dyn Stores, files: &dyn Files, policy: &Policy, envelope: &Envelope) {
+    transcript::tally_appended(env, stores, files, Path::new(path));
+}
+fn unread_session_block(cache: &ParseCache, (stores, files, env): (&dyn Stores, &dyn Files, &HostEnv)) {
+    let note = "transcript::tally_appended(stores, files, Path::new(source))";
+    transcript::tally_appended(env, stores, files, Path::new(source));
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tallies() {
+        tally_appended(&batten_ambient::host::HostEnv::default(), &stores, &files, &path);
+    }
+}
+"""

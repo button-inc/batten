@@ -83,9 +83,9 @@
 // carried: "a job that failed in a mise EXEC step rendered a verdict too" crates/batten/src/ci_signal.rs kind:verb crates/batten/tests/it/nonverdict.rs
 // carried: "THE FAN-IN IS EXCLUDED: final's needs-assertion is not a non-verdict failure" crates/batten/src/ci_signal.rs kind:verb crates/batten/tests/it/nonverdict.rs
 // carried: "A JOB OUTSIDE THE ROSTER IS EXCLUDED: a declining merge bot is not a failure here" crates/batten/src/ci_signal.rs kind:verb crates/batten/tests/it/nonverdict.rs
-// carried: "the conditional request is actually sent once an ETag is stored" crates/batten/src/forge.rs kind:mechanism crates/batten/tests/it/forge_window.rs
-// carried: "nonverdict-scan.bats::A 304 KEEPS THE PREVIOUS READING rather than reading as an empty window" crates/batten/src/forge.rs kind:mechanism crates/batten/tests/it/forge_window.rs
-// carried: "nonverdict-scan.bats::a 304 with no cached body is unreadable, never an empty window" crates/batten/src/forge.rs kind:mechanism crates/batten/tests/it/forge_window.rs
+// carried: "the conditional request is actually sent once an ETag is stored" crates/batten-base/src/forge.rs kind:mechanism crates/batten/tests/it/forge_window.rs
+// carried: "nonverdict-scan.bats::A 304 KEEPS THE PREVIOUS READING rather than reading as an empty window" crates/batten-base/src/forge.rs kind:mechanism crates/batten/tests/it/forge_window.rs
+// carried: "nonverdict-scan.bats::a 304 with no cached body is unreadable, never an empty window" crates/batten-base/src/forge.rs kind:mechanism crates/batten/tests/it/forge_window.rs
 // carried: "an unreadable jobs read is counted, not silently dropped" crates/batten/src/ci_signal.rs kind:verb crates/batten/tests/it/nonverdict.rs
 // changed: "an empty roster is unreadable rather than a count over every job" crates/batten/src/ci_signal.rs kind:verb this one genuinely changed rather than moved: with no roster named by `--required-check` or `$CI_REQUIRED_CHECKS` the producer now refuses before any request and writes nothing, because recording `unreadable=1` over an empty window would spell total blindness as the partial-coverage finding, and those are different facts
 // carried: "a summary line is always emitted, even when nothing failed" crates/batten/src/ci_signal.rs kind:verb crates/batten/tests/it/nonverdict.rs
@@ -99,7 +99,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, run_with_stdin, scratch, write};
+use common::{init_repo, run, run_with_stdin, scratch, write};
 
 /// A consumer enabling the vendored preset against a declared family: one row
 /// and the family, and nothing a harness would have to supply on its behalf.
@@ -124,8 +124,7 @@ writer = "batten record nonverdict"
 "#,
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "enable the preset"]);
+    crate::common::commit_all(&dir, "enable the preset");
     dir
 }
 
@@ -511,7 +510,7 @@ const VERDICT_STEPS: &str = "Run mise run ,Run mise exec -- ";
 /// roster, the fan-in and the verdict spellings arrive through the environment,
 /// which is the path the scheduled job and the `[[record]]` writer take.
 fn classify(dir: &std::path::Path, forge: &std::path::Path) -> std::process::Output {
-    common::batten()
+    crate::common::in_process()
         .args(["record", "nonverdict"])
         .env("GH_REPO", "acme/widgets")
         .env("CI_REQUIRED_CHECKS", ROSTER)
@@ -519,7 +518,7 @@ fn classify(dir: &std::path::Path, forge: &std::path::Path) -> std::process::Out
         .env("CI_VERDICT_STEPS", VERDICT_STEPS)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
@@ -565,7 +564,7 @@ fn a_flag_outranks_the_environment_it_defaults_from() {
     for name in ROSTER.split(',') {
         argv.extend(["--required-check", name]);
     }
-    let measured = common::batten()
+    let measured = crate::common::in_process()
         .args(argv)
         .args([
             "--exclude-job",
@@ -581,7 +580,7 @@ fn a_flag_outranks_the_environment_it_defaults_from() {
         .env("CI_VERDICT_STEPS", "Set up job")
         .env("BATTEN_REST_FIXTURE", &forge)
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     assert_eq!(measured.status.code(), Some(0), "{}", said(&measured));
     assert!(
@@ -612,7 +611,7 @@ fn the_vendored_route_runs_on_its_flags_alone() {
         "--verdict-step",
         "Run mise exec -- ",
     ]);
-    let measured = common::batten()
+    let measured = crate::common::in_process()
         .args(argv)
         .env_remove("CI_REQUIRED_CHECKS")
         .env_remove("CI_FANIN_CHECK")
@@ -620,7 +619,7 @@ fn the_vendored_route_runs_on_its_flags_alone() {
         .env("GH_REPO", "acme/widgets")
         .env("BATTEN_REST_FIXTURE", &forge)
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     assert_eq!(measured.status.code(), Some(0), "{}", said(&measured));
     assert!(
@@ -677,12 +676,12 @@ fn an_unreadable_run_list_is_could_not_look_and_an_empty_roster_is_refused() {
     assert_eq!(blind.status.code(), Some(3), "{}", said(&blind));
     assert!(said(&blind).contains("could not look"), "{}", said(&blind));
 
-    let refused = common::batten()
+    let refused = crate::common::in_process()
         .args(["record", "nonverdict", "--verdict-step", "Run mise run "])
         .env_remove("CI_REQUIRED_CHECKS")
         .env("GH_REPO", "acme/widgets")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     assert_ne!(refused.status.code(), Some(0), "{}", said(&refused));
     assert_ne!(refused.status.code(), Some(3), "{}", said(&refused));
@@ -695,13 +694,13 @@ fn an_unreadable_run_list_is_could_not_look_and_an_empty_roster_is_refused() {
 
     // And with the roster but no verdict spelling anywhere, every failure would
     // read as a non-verdict: refused before any request, naming both homes.
-    let unspelled = common::batten()
+    let unspelled = crate::common::in_process()
         .args(["record", "nonverdict"])
         .env("CI_REQUIRED_CHECKS", ROSTER)
         .env_remove("CI_VERDICT_STEPS")
         .env("GH_REPO", "acme/widgets")
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs");
     assert_ne!(unspelled.status.code(), Some(0), "{}", said(&unspelled));
     assert_ne!(unspelled.status.code(), Some(3), "{}", said(&unspelled));

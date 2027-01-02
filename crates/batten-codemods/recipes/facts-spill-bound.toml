@@ -1,0 +1,31 @@
+requires = "^1.2"
+summary = "every hook `Facts` literal carries the spill bound beside `prospective`, so the write fact can say whether a tool read of the file would spill (CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/src/"]
+steps = [
+  { primitive = "add-struct-field", ty = "Facts", after = "prospective", field = "spill_bound", value = "crate::capture::DEFAULT_RESULT_MAX_TOKENS" },
+]
+fixtures = [
+  { before = """
+// Facts { prospective: x }
+fn f() -> Facts {
+    let s = "Facts { prospective: y }";
+    let other = NotFacts { prospective: &p, budgeted: &b };
+    Facts {
+        prospective: &p,
+        budgeted: &b,
+    }
+}
+""", after = """
+// Facts { prospective: x }
+fn f() -> Facts {
+    let s = "Facts { prospective: y }";
+    let other = NotFacts { prospective: &p, budgeted: &b };
+    Facts {
+        prospective: &p,
+        spill_bound: crate::capture::DEFAULT_RESULT_MAX_TOKENS,
+        budgeted: &b,
+    }
+}
+""" },
+]

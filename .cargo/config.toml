@@ -1,0 +1,13 @@
+# ONE COMPILE FOR LINT AND TEST (CLOUD-2907 H3).
+#
+# `clippy-driver` is every WORKSPACE crate's compiler, in every build: the test
+# build, `lint:clippy`, the mutants builds, dist. It is rustc plus clippy's
+# lints, so the units the suite compiles are the units that were linted, and
+# `[workspace.lints]` (`warnings` denied) makes any finding a build error.
+# Before this, `cargo clippy` compiled every workspace crate a second time in
+# check mode under `--all-features`.
+#
+# A WRAPPER, NEVER `RUSTFLAGS`: `rustc-workspace-wrapper` reaches workspace
+# members only, so no dependency's key changes and none is compiled twice.
+[build]
+rustc-workspace-wrapper = "clippy-driver"

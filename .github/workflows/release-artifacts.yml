@@ -65,7 +65,7 @@ run-name: "release-artifacts ${{ inputs.tag }}"
 # ONE dispatcher (CLOUD-2033): it creates the draft at the release head `sha`
 # and sends it here with that tag and that sha.
 #
-# THE RELEASE PATH (CLOUD-2033, `rules/commits.md`). Every build leg checks out
+# THE RELEASE PATH (CLOUD-2033, `rules/release.md`). Every build leg checks out
 # `inputs.sha` — the release head, never a tag (a draft may carry none) and
 # never whatever `main` has drifted to — and every `--clobber` upload first runs
 # `batten release guard`, which refuses a release that is not a draft of that
@@ -108,7 +108,11 @@ permissions:
   contents: read
 
 env:
-  # Restores locked installs, which `[settings] lockfile = false` turns off
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
+  # Keeps locked installs, which `[settings] lockfile = false` turned off before CLOUD-2881,
   # along with the install-time write it exists to deny (CLOUD-223). A runner
   # should install locked, and its checkout is disposable, so a write here
   # costs nothing; the clone being protected is a developer's.

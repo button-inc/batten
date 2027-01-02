@@ -14,14 +14,14 @@
 //! Prints one line: mode, input bytes, wall ms, peak RSS KiB, digest prefix.
 
 // A measurement program: a failed read is the run's answer, printed and fatal.
-#![allow(clippy::print_stdout, clippy::print_stderr, clippy::expect_used)]
+#![allow(clippy::expect_used)]
 
 use std::io::{BufReader, Read, Write};
 
 const CHUNK: usize = 16 * 1024;
 
 fn peak_rss_kib() -> u64 {
-    std::fs::read_to_string("/proc/self/status")
+    batten::fsio::stream::source_text("/proc/self/status")
         .ok()
         .and_then(|status| {
             status
@@ -52,8 +52,8 @@ fn current(path: &str) -> (u64, String) {
     std::fs::File::open(path)
         .and_then(|mut file| file.read_to_string(&mut text))
         .expect("read");
-    let value: serde_json::Value = serde_json::from_str(&text).expect("parse");
-    let bytes = serde_json::to_vec(&value["tool_response"]).expect("serialize");
+    let value: batten_facts::json::Value = batten_facts::json::from_str(&text).expect("parse");
+    let bytes = batten_facts::json::to_vec(&value["tool_response"]).expect("serialize");
     (
         text.len() as u64,
         blake3::hash(&bytes).to_hex()[..12].to_owned(),
@@ -63,8 +63,9 @@ fn current(path: &str) -> (u64, String) {
 fn reader(path: &str) -> (u64, String) {
     let file = std::fs::File::open(path).expect("open");
     let len = file.metadata().map_or(0, |meta| meta.len());
-    let value: serde_json::Value = serde_json::from_reader(BufReader::new(file)).expect("parse");
-    let bytes = serde_json::to_vec(&value["tool_response"]).expect("serialize");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_reader(BufReader::new(file)).expect("parse");
+    let bytes = batten_facts::json::to_vec(&value["tool_response"]).expect("serialize");
     (len, blake3::hash(&bytes).to_hex()[..12].to_owned())
 }
 
@@ -132,21 +133,22 @@ fn main() {
             .map(|bytes| bytes.len())
             .max()
             .unwrap_or(0);
-        println!("o200k-longest\t{longest} bytes");
+        _ = writeln!(batten::exec::stdout(), "o200k-longest\t{longest} bytes");
         return;
     }
     if mode == "bpe-load" {
         // GitHub's prebuilt encoder: the same two numbers as `o200k-load`, plus
         // whether its count agrees with tiktoken-rs on the same text.
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let tokenizer = bpe_openai::o200k_base();
         let first = tokenizer.count(&text);
         let loaded = started.elapsed().as_secs_f64() * 1000.0;
-        let counted_at = std::time::Instant::now();
+        let counted_at = batten_ambient::clock::Clock::host().mark();
         let tokens = tokenizer.count(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "bpe-load\t{loaded:.1}ms load+first count\t{counted:.2}ms for {tokens} tokens\t{}KiB\tfirst={first}",
             peak_rss_kib()
         );
@@ -160,14 +162,15 @@ fn main() {
             r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?",
             r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+",
         );
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let regex = fancy_regex::Regex::new(PATTERN).expect("pattern");
         let compiled = started.elapsed().as_secs_f64() * 1000.0;
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let split_at = std::time::Instant::now();
+        let split_at = batten_ambient::clock::Clock::host().mark();
         let pieces = regex.find_iter(&text).count();
         let split = split_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "o200k-regex\t{compiled:.1}ms compile\t{split:.2}ms for {pieces} pieces\t{}KiB",
             peak_rss_kib()
         );
@@ -177,13 +180,14 @@ fn main() {
         // The compile-time table (CLOUD-2224): nothing to build, so the first
         // call is the regex compile plus the count itself.
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let first = batten::o200k::tokens(&text);
         let loaded = started.elapsed().as_secs_f64() * 1000.0;
-        let counted_at = std::time::Instant::now();
+        let counted_at = batten_ambient::clock::Clock::host().mark();
         let tokens = batten::o200k::tokens(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "static-load\t{loaded:.2}ms first call\t{counted:.2}ms for {tokens} tokens\t{}KiB\tfirst={first}",
             peak_rss_kib()
         );
@@ -192,21 +196,22 @@ fn main() {
     if mode == "o200k-load" {
         // The one-off cost a hook process pays to load the table, and then to
         // count one ordinary 4 KiB result, which is what a lazy load buys back.
-        let started = std::time::Instant::now();
+        let started = batten_ambient::clock::Clock::host().mark();
         let bpe = tiktoken_rs::o200k_base().expect("table");
         let loaded = started.elapsed().as_secs_f64() * 1000.0;
         let text = "payload line of a large log, with some text\n".repeat(93);
-        let counted_at = std::time::Instant::now();
+        let counted_at = batten_ambient::clock::Clock::host().mark();
         let tokens = bpe.encode_ordinary(&text).len();
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "o200k-load\t{loaded:.1}ms load\t{counted:.2}ms for {tokens} tokens\t{}KiB",
             peak_rss_kib()
         );
         return;
     }
     let path = args.get(2).expect("payload path");
-    let started = std::time::Instant::now();
+    let started = batten_ambient::clock::Clock::host().mark();
     let (len, digest) = match mode {
         "current" => current(path),
         "reader" => reader(path),
@@ -214,7 +219,8 @@ fn main() {
         other => panic!("unknown mode {other}"),
     };
     let wall = started.elapsed().as_secs_f64() * 1000.0;
-    println!(
+    _ = writeln!(
+        batten::exec::stdout(),
         "{mode}\t{len}\t{wall:.1}ms\t{}KiB\t{digest}",
         peak_rss_kib()
     );

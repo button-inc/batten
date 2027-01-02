@@ -28,17 +28,17 @@
 
 use crate::common;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::common::{Held, held};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this exercises
 /// the same column census a consumer's config goes through and a row the loader
 /// would refuse cannot be smuggled in by hand.
 fn row(line_sources: &[&str], documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "remedy own other",
         "kind": "policy",
         "scope": "tree",
@@ -50,32 +50,29 @@ fn row(line_sources: &[&str], documents: &[&str]) -> Rule {
     .expect("the row batten.toml declares")
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-remedy-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("policy")).expect("scratch");
-    fs::create_dir_all(dir.join("mise-tasks")).expect("scratch tasks");
+fn scratch(name: &str) -> Held {
+    let dir = Held::named(name);
+    held::create_dir_all(dir.join("policy")).expect("scratch");
+    held::create_dir_all(dir.join("mise-tasks")).expect("scratch tasks");
     install_module(&dir);
     dir
 }
 
-/// Copy the committed module in. `CARGO_MANIFEST_DIR` is `crates/batten`, so the
-/// corpus is two levels up.
-fn install_module(root: &Path) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../policy/remedy-authorship.rego")
+/// Copy the committed module in.
+fn install_module(root: &Held) {
+    let source = common::at_root("policy/remedy-authorship.rego")
         .canonicalize()
         .expect("the committed module is where the row says it is");
-    fs::copy(source, root.join("policy").join("remedy-authorship.rego"))
+    held::copy(source, root.join("policy").join("remedy-authorship.rego"))
         .expect("install the committed module");
 }
 
-fn gate(root: &Path, lines: &[&str]) {
-    fs::write(root.join("mise-tasks").join("g.sh"), lines.join("\n")).expect("write gate");
+fn gate(root: &Held, lines: &[&str]) {
+    held::write(root.join("mise-tasks").join("g.sh"), lines.join("\n")).expect("write gate");
 }
 
-fn manifest(root: &Path, body: &str) {
-    fs::write(root.join("mise.toml"), body).expect("write manifest");
+fn manifest(root: &Held, body: &str) {
+    held::write(root.join("mise.toml"), body).expect("write manifest");
 }
 
 /// The vocabulary the installed module needs, read off the module itself
@@ -85,9 +82,9 @@ fn manifest(root: &Path, body: &str) {
 /// both directions, so a hand-written table drifts from the committed module the
 /// moment that module gains or loses a class — and this fixture copies the
 /// COMMITTED module in precisely so it cannot drift.
-fn scan(root: &Path, rule: Rule) -> rules::Scan {
-    let verdicts = common::verdicts_in(root);
-    rules::run_static(
+fn scan(root: &Held, rule: Rule) -> rules::Scan {
+    let verdicts = held::verdicts_in(root);
+    held::run_static(
         &[rule],
         &[],
         batten::policy::Vocabulary {
@@ -247,11 +244,13 @@ fn a_caller_naming_a_bypass_it_does_not_implement_is_a_finding() {
 #[test]
 fn the_task_whose_program_reads_the_bypass_may_name_it() {
     let root = scratch("owner");
+    // THE TASK NAMES THE BYPASS, which is what puts it in front of the
+    // implementer check at all: a body naming none is judged by nothing.
     manifest(
         &root,
-        "[tasks.prose-only-check]\nrun = \"mise-tasks/prose-only-check.sh\"\n",
+        "[tasks.prose-only-check]\nrun = \"BATTEN_PROSE_ONLY_OVERRIDE=${BATTEN_PROSE_ONLY_OVERRIDE:-} mise-tasks/prose-only-check.sh\"\n",
     );
-    fs::write(
+    held::write(
         root.join("mise-tasks").join("prose-only-check.sh"),
         "if [[ -n \"${BATTEN_PROSE_ONLY_OVERRIDE:-}\" ]]; then\n\techo overridden\nfi\n",
     )

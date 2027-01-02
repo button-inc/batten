@@ -87,7 +87,7 @@ must_not_select := {
 }
 
 workflow_lines := lines if {
-	lines := input.tree.lines[workflow_path]
+	lines = input.tree.lines[workflow_path]
 }
 
 # --- the committed filter ----------------------------------------------------
@@ -343,7 +343,7 @@ test_a_star_in_the_middle_is_refused_rather_than_guessed if {
 	v.verdict == "workflow read unclear"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/rust_paths_check.rs
-#MUTANT narrow-filter-passes|s@^\tnot selected(probe)$@\tfalse@|a_dropped_input_is_refused
-#MUTANT wide-filter-passes|s@^\tselected(probe)$@\tfalse@|a_whole_repository_glob_is_refused
-#MUTANT empty-prefix-read-as-no-match|s@^\tprefix_of(p) == ""$@\tfalse@|a_whole_repository_glob_is_refused
+#MUTANT-SUITE policy:policy/rust-paths-check.rego
+#MUTANT narrow-filter-passes|s@^\tnot selected(probe)$@\tfalse@|test_a_dropped_input_is_refused
+#MUTANT wide-filter-passes|s@^\tselected(probe)$@\tfalse@|test_a_whole_repository_glob_is_refused
+#MUTANT empty-prefix-read-as-no-match|s@^\tprefix_of(p) == ""$@\tfalse@|test_a_whole_repository_glob_is_refused

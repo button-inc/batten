@@ -1,0 +1,39 @@
+requires = "^1.18"
+summary = "The stable-witness judge takes where the run keeps its unit stores (AU31); only `mutate/stable.rs`, since `judge` names a dozen other functions"
+edition = "2024"
+roots = ["crates/batten/src/mutate/stable.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "judge",
+  ], param = "stores: &dyn batten_facts::unit_store::Stores", arg = "stores", test_arg = "&batten_facts::unit_store::OnDisk" },
+]
+
+[[fixtures]]
+before = """
+pub fn judge(base: &Path, after: &Witness) -> anyhow::Result<usize> {
+    let before = witnesses(stores, base);
+    let note = "judge(base, after)"; // a decoy in a string
+    Ok(before.len())
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn judged() {
+        assert_eq!(judge(&base, &held).unwrap(), 2);
+    }
+}
+"""
+after = """
+pub fn judge(stores: &dyn batten_facts::unit_store::Stores, base: &Path, after: &Witness) -> anyhow::Result<usize> {
+    let before = witnesses(stores, base);
+    let note = "judge(base, after)"; // a decoy in a string
+    Ok(before.len())
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn judged() {
+        assert_eq!(judge(&batten_facts::unit_store::OnDisk, &base, &held).unwrap(), 2);
+    }
+}
+"""

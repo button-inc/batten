@@ -1,0 +1,75 @@
+requires = "^1.21"
+summary = "A child a run starts takes the run's environment, never the process's (CLOUD-2904 AU30): every spawn inside a holder of the run's parse cache builds through the door's `_in` form, handed the run's"
+edition = "2024"
+roots = [
+  "crates/batten/src/exec.rs",
+  "crates/batten/src/action.rs",
+  "crates/batten/src/semver.rs",
+  "crates/batten/src/provision.rs",
+  "crates/batten/src/secrets.rs",
+  "crates/batten/src/judge.rs",
+  "crates/batten/src/startup.rs",
+  "crates/batten/src/handler.rs",
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::process::declared",
+  ], to = "batten_ambient::process::declared_in", within = [
+    "piped_child",
+    "spawn_child",
+    "fire",
+    "against_rev",
+    "against_rustdoc",
+    "toolchain",
+    "baseline_rustdoc",
+    "current_rustdoc",
+    "exec_launcher",
+    "run_once",
+    "invoke",
+    "ran_clean",
+    "run_one",
+  ] },
+  { primitive = "redirect-calls", from = [
+    "batten_ambient::process::compio_declared",
+  ], to = "batten_ambient::process::compio_declared_in", within = [
+    "piped_child",
+    "spawn_child",
+    "fire",
+    "against_rev",
+    "against_rustdoc",
+    "toolchain",
+    "baseline_rustdoc",
+    "current_rustdoc",
+    "exec_launcher",
+    "run_once",
+    "invoke",
+    "ran_clean",
+    "run_one",
+  ] },
+  { primitive = "add-leading-argument", functions = [
+    "batten_ambient::process::declared_in",
+    "batten_ambient::process::compio_declared_in",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "&cache.env()", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+]
+
+[[fixtures]]
+before = """
+fn fire(cache: &ParseCache, action: &Action) -> Result<()> {
+    let note = "batten_ambient::process::declared(program)";
+    let mut child = batten_ambient::process::declared(&action.program);
+    child.status()
+}
+fn other() -> Result<()> {
+    batten_ambient::process::declared("true").status()
+}
+"""
+after = """
+fn fire(cache: &ParseCache, action: &Action) -> Result<()> {
+    let note = "batten_ambient::process::declared(program)";
+    let mut child = batten_ambient::process::declared_in(&cache.env(), &action.program);
+    child.status()
+}
+fn other() -> Result<()> {
+    batten_ambient::process::declared("true").status()
+}
+"""

@@ -18,49 +18,28 @@
 //! * *never multi-thread, never `tokio::signal`* —
 //!   `crates/batten/tests/it/spawn_census.rs` reads the `tokio` feature list out of
 //!   the manifest, so both are compile errors rather than lint findings;
-//! * *the lock is still `fs4`* — `crates/batten/tests/it/bundle.rs` asserts the
+//! * *the lock is still an OS advisory lock* — `crates/batten/tests/it/bundle.rs` asserts the
 //!   behaviour the choice was made for, that a `SIGKILL`ed writer leaves a
 //!   reader a defined answer;
 //! * *`tree_files` is byte-identical across runs* —
 //!   `crates/batten/tests/it/walker.rs`.
 //!
-//! What was left with no sensor is the drain clause, and this file is that
-//! sensor. It is a **text** assertion over `exec.rs`, which is the weakest of
-//! the three instrument classes `rules/scanning.md` ranks — chosen
-//! anyway, and the reason is worth writing down: the event it exists to catch is
-//! somebody rewriting two OS threads as tasks, and that rewrite necessarily
-//! introduces the tokens below. It cannot catch a subtler change, and no §7
-//! claim here says otherwise.
+//! What is left is where the runtime and the network are reached from. These are
+//! **text** assertions, the weakest of the three instrument classes
+//! `rules/scanning.md` ranks: they see a token arriving, never a subtler change.
+//! Threads have two owners, held by clippy (`rules/rust/concurrency.md`).
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
 
-use std::fs;
-
 use common::at_root;
 
-/// The module the drain clause is about.
+/// The module that owns a child's process group.
 fn exec_source() -> String {
-    fs::read_to_string(at_root("crates/batten/src/exec.rs")).expect("exec.rs is committed")
-}
-
-#[test]
-fn the_pipe_drains_are_still_os_threads_rather_than_tasks() {
-    // The clause: `exec.rs` still spawns its two drain threads. CLOUD-427's
-    // process-group protocol interoperates with mise's supervisor, so rewriting
-    // these as tasks changes a negotiated protocol rather than a call site —
-    // which is why the row put it out of scope instead of merely not doing it.
-    let source = exec_source();
-    assert!(
-        source.contains("std::thread::spawn"),
-        "exec.rs must still spawn OS threads for its pipe drains"
-    );
-    assert!(
-        source.contains("std::thread::scope"),
-        "the `--jobs` wave is a scoped-thread wave, per rules/rust.md's table"
-    );
+    batten::fsio::stream::source_text(at_root("crates/batten/src/exec.rs"))
+        .expect("exec.rs is committed")
 }
 
 #[test]
@@ -92,33 +71,81 @@ fn the_network_callers_are_the_declared_ones_and_nothing_else() {
     // network caller land while still reporting the sentence above. A gate that
     // cannot see the call it is about is the dead-gate class one layer out of
     // Rego.
-    let root = at_root("crates/batten/src");
+    // EVERY CRATE'S ENGINE SOURCES (CLOUD-2789): `lease.rs` and `rest.rs` moved
+    // into `batten-core` and `batten-base`, and a walk of `crates/batten/src`
+    // alone stopped seeing two of the declared callers, which is a gate that
+    // cannot see the calls it is about.
+    //
+    // A CALL NODE on the one lossless parse, not a substring: a doc comment
+    // naming `fetch::get(` is a token, and so is a string holding it.
+    //
+    // THE SCAN OVER A SYNTHETIC SET, THE TREE IN `tree-gates` (CLOUD-2904): a
+    // module calling each entry point is a caller; one naming the adapter only
+    // in a comment or a string is not. The engine sources against the declared
+    // list below are `callers_over_the_tree`'s.
+    let get = ["fetch", "::get"].concat();
+    let spend = ["fetch", "::spend"].concat();
+    let sources = [
+        ("a.rs".to_owned(), format!("fn a() {{ {get}(u); }}\n")),
+        (
+            "b.rs".to_owned(),
+            format!("fn b() {{ crate::{spend}(u, c); }}\n"),
+        ),
+        (
+            "c.rs".to_owned(),
+            format!("/// calls `{get}(`\nfn c() {{ let _ = \"{spend}(x)\"; }}\n"),
+        ),
+    ];
+    assert_eq!(callers_in(&sources), ["a.rs", "b.rs"]);
+}
+
+/// The file names among `sources` (`(file name, text)`) that call the network
+/// adapter, sorted.
+fn callers_in(sources: &[(String, String)]) -> Vec<String> {
+    use ra_ap_syntax::{AstNode as _, ast};
     let mut callers: Vec<String> = Vec::new();
-    for entry in fs::read_dir(&root)
-        .expect("the crate's sources are here")
-        .flatten()
-    {
-        let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
-        let Ok(source) = fs::read_to_string(&path) else {
-            continue;
+    for (name, source) in sources {
+        let batten_facts::facts::Look::Is(file) =
+            batten_facts::source::rust_tree(source, ra_ap_syntax::Edition::Edition2024)
+        else {
+            panic!("{name} did not parse: an unread file is could-not-look, never no caller");
         };
-        // The call, not the word: `lib.rs` declares the module and `mem:core`'s
-        // map names it, and neither is a caller.
-        if source.contains("fetch::get(") || source.contains("fetch::spend(") {
-            callers.push(
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
+        let calls_adapter = file
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .filter_map(|call| call.expr())
+            .any(|callee| {
+                let text = callee.syntax().text().to_string();
+                ["fetch::get", "fetch::get_within", "fetch::spend"]
+                    .iter()
+                    .any(|call| text.ends_with(call))
+            });
+        if calls_adapter {
+            callers.push(name.clone());
         }
     }
     callers.sort();
+    callers
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn callers_over_the_tree() {
+    let sources: Vec<(String, String)> = common::engine_sources()
+        .into_iter()
+        .map(|path| {
+            let source = batten::fsio::stream::source_text(&path).expect("a tracked engine source");
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            (name, source)
+        })
+        .collect();
     assert_eq!(
-        callers,
+        callers_in(&sources),
         // `lease.rs` is the third and it is the one that had to be argued rather
         // than noticed (CLOUD-1274). It speaks git's smart-HTTP protocol —
         // `GET /info/refs`, `POST /git-receive-pack`, `POST /git-upload-pack` —

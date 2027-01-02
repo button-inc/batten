@@ -63,7 +63,8 @@ fn root() -> PathBuf {
 
 /// The committed `batten.toml`, parsed.
 fn authority() -> toml::Value {
-    let text = fs::read_to_string(common::at_root("batten.toml")).expect("the committed config");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("commit_wiring"))
+        .expect("the committed config");
     toml::from_str(&text).expect("batten.toml parses as TOML")
 }
 
@@ -85,7 +86,8 @@ fn attribution_list(authority: &toml::Value, key: &str) -> Vec<String> {
 /// Asserted on the step block rather than on the whole file: the surrounding
 /// comments name the tasks too, and a comment is not a call site.
 fn hk_step(step: &str) -> Vec<String> {
-    let config = fs::read_to_string(common::at_root("hk.pkl")).expect("the hook config");
+    let config =
+        batten::fsio::stream::source_text(common::at_root("hk.pkl")).expect("the hook config");
     let opener = format!("[\"{step}\"] {{");
     config
         .lines()
@@ -101,11 +103,43 @@ fn hk_step(step: &str) -> Vec<String> {
 /// `batten -- <verb>` through `cargo run -p batten` and `batten <verb>` through a
 /// resolved binary are the same engine, so both spellings count.
 fn resolves_to_the_engine(task: &str, verb: &str) -> bool {
-    let engine =
-        regex::Regex::new(&format!(r"\bbatten(\s+--)?\s+{verb}\b")).expect("a valid expression");
-    common::task_commands(task)
+    // `batten-pin` is the pinned engine, as a `[[step]]` row runs it (CLOUD-2983).
+    let engine = regex::Regex::new(&format!(r"\bbatten(-pin)?(\s+--)?\s+{verb}\b"))
+        .expect("a valid expression");
+    let mut commands = common::task_commands(task);
+    // A WRAPPER TASK THAT RETIRED INTO ITS ROW (CLOUD-2974) is judged by the
+    // row's own argv: callers run the row, so the row is the command.
+    if commands.is_empty()
+        && let Some(run) = step_row(task).and_then(|row| row.get("run").cloned())
+    {
+        commands.push(
+            run.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    commands.iter().any(|command| engine.is_match(command))
+}
+
+/// The committed `[[step]]` row `id`, where one is declared.
+fn step_row(id: &str) -> Option<toml::Table> {
+    common::committed_steps()
         .iter()
-        .any(|command| engine.is_match(command))
+        .filter_map(toml::Value::as_table)
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+        .cloned()
+}
+
+/// The group `id`'s row runs in: `commit-lint` is a group of rows (CLOUD-2974),
+/// so a gate's membership is what wires it into the range seam.
+fn group_of(id: &str) -> Option<String> {
+    step_row(id)?
+        .get("group")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// Every file git tracks under `crates/`, as paths relative to the root.
@@ -143,10 +177,13 @@ fn the_range_seam_is_wired_commit_lint_depends_on_the_attribution_gate() {
     // commit-lint job each already run `mise run commit-lint` with BASE_SHA and
     // HEAD_SHA exported — without adding a task name to a workflow, which
     // `ci-local-parity` would then require `verify` to run too.
-    let depends = common::task_depends("commit-lint");
-    assert!(
-        depends.iter().any(|task| task == "commit-attribution"),
-        "commit-lint no longer depends on the attribution gate: {depends:?}"
+    // CLOUD-2974: `commit-lint` is a group of rows and CI runs the group, so
+    // membership is the dependency.
+    let group = group_of("commit-attribution");
+    assert_eq!(
+        group.as_deref(),
+        Some("commit-lint"),
+        "commit-lint no longer runs the attribution gate: {group:?}"
     );
 }
 
@@ -189,7 +226,7 @@ fn the_policy_is_data_no_configured_pattern_appears_under_crates() {
     let mut hits = Vec::new();
     for path in tracked_under_crates(&root) {
         // A binary fixture is not text a pattern can be compiled into.
-        let Ok(text) = fs::read_to_string(root.join(&path)) else {
+        let Ok(text) = batten::fsio::stream::source_text(root.join(&path)) else {
             continue;
         };
         for (index, line) in text.lines().enumerate() {
@@ -211,14 +248,14 @@ fn the_accountable_identity_is_config_too_and_not_compiled_in() {
         .and_then(|table| table.get("identity"))
         .and_then(|identity| identity.get("name"))
         .and_then(toml::Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_default();
+        .map_or_default(str::to_owned);
     assert!(!name.is_empty(), "[attribution.identity] names nobody");
     let root = root();
     let hits: Vec<String> = tracked_under_crates(&root)
         .into_iter()
         .filter(|path| {
-            fs::read_to_string(root.join(path)).is_ok_and(|text| text.contains(name.as_str()))
+            batten::fsio::stream::source_text(root.join(path))
+                .is_ok_and(|text| text.contains(name.as_str()))
         })
         .collect();
     assert!(hits.is_empty(), "the identity is compiled in: {hits:?}");
@@ -246,13 +283,15 @@ fn this_repos_posture_is_silent_the_allow_set_is_empty() {
 fn the_variable_is_gone_no_conventional_re_survives_in_mise_toml() {
     // THE ASSERTION THAT KEEPS THIS DONE. A re-added variable read by a re-added
     // grep passes every other check in this repo.
-    let manifest = fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
+    let manifest =
+        batten::fsio::stream::source_text(common::at_root("mise.toml")).expect("the manifest");
     assert!(!manifest.contains("CONVENTIONAL_RE"));
 }
 
 #[test]
 fn the_pattern_lives_in_batten_toml_and_exactly_once() {
-    let text = fs::read_to_string(common::at_root("batten.toml")).expect("the committed config");
+    let text = batten::fsio::stream::source_text(common::committed_config_file("commit_wiring"))
+        .expect("the committed config");
     let declared = text
         .lines()
         .filter(|line| line.starts_with("subject_pattern = "))
@@ -262,10 +301,11 @@ fn the_pattern_lives_in_batten_toml_and_exactly_once() {
 
 #[test]
 fn the_range_seam_is_wired_commit_lint_depends_on_commit_check() {
-    let depends = common::task_depends("commit-lint");
-    assert!(
-        depends.iter().any(|task| task == "commit-check"),
-        "commit-lint no longer depends on the convention gate: {depends:?}"
+    let group = group_of("commit-check");
+    assert_eq!(
+        group.as_deref(),
+        Some("commit-lint"),
+        "commit-lint no longer runs the convention gate: {group:?}"
     );
 }
 
@@ -315,7 +355,10 @@ fn no_task_greps_a_subject_pattern_of_its_own() {
     );
     let hits: Vec<String> = sources
         .into_iter()
-        .filter(|path| fs::read_to_string(root.join(path)).is_ok_and(|text| inline.is_match(&text)))
+        .filter(|path| {
+            batten::fsio::stream::source_text(root.join(path))
+                .is_ok_and(|text| inline.is_match(&text))
+        })
         .collect();
     assert!(
         hits.is_empty(),
@@ -331,16 +374,14 @@ fn this_repos_own_history_satisfies_its_committed_convention() {
     // range to judge, so HEAD's own message is judged instead — it used to return,
     // passing over nothing, on every shallow clone (CLOUD-2059).
     let root = root();
-    let parent = common::git_command(&root, &["rev-parse", "HEAD~1"])
-        .output()
-        .expect("run git");
+    let parent = common::git_try(&root, &["rev-parse", "HEAD~1"]);
     let parents = common::git_in(&root, &["cat-file", "-p", "HEAD"])
         .lines()
         .filter(|line| line.starts_with("parent "))
         .count();
-    let output = if parent.status.success() {
-        let base = String::from_utf8_lossy(&parent.stdout).trim().to_owned();
-        let head = common::git_in(&root, &["rev-parse", "HEAD"]);
+    let output = if let Ok(base) = parent {
+        let base = base.trim().to_owned();
+        let head = crate::common::head(&root);
         Some(common::run(
             &root,
             &["commit", "check", &format!("{base}..{head}")],

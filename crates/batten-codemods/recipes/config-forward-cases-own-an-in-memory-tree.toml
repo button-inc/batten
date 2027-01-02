@@ -1,0 +1,44 @@
+requires = "^1.24"
+summary = "Config-forward-compatible's cases own an in-memory tree, so none names a scratch directory (CLOUD-2904 AU31)"
+edition = "2024"
+roots = ["crates/batten/tests/it/config_forward_compatible.rs"]
+steps = [
+  { primitive = "drop-leading-argument", functions = ["repo"], only = [
+    '"config-forward-broken"',
+    '"config-forward-clean"',
+    '"config-forward-consumer"',
+    '"config-forward-consumer-nofloor"',
+    '"config-forward-false-header"',
+    '"config-forward-floor"',
+    '"config-forward-header-comment"',
+    '"config-forward-line"',
+    '"config-forward-local"',
+    '"config-forward-mixed"',
+    '"config-forward-multiline"',
+    '"config-forward-multiline-value"',
+    '"config-forward-named"',
+    '"config-forward-section"',
+    '"config-forward-section-key"',
+    '"config-forward-section-rest"',
+    '"config-forward-triple"',
+    '"config-forward-two"',
+    '"config-forward-variant"',
+    '"config-forward-variant-agreeing"',
+  ] },
+]
+
+[[fixtures]]
+before = '''
+#[test]
+fn a_clean_config_reports_nothing() {
+    let dir = repo("config-forward-clean", GOOD);
+    let said = "repo(\"config-forward-clean\", GOOD)";
+}
+'''
+after = '''
+#[test]
+fn a_clean_config_reports_nothing() {
+    let dir = repo(GOOD);
+    let said = "repo(\"config-forward-clean\", GOOD)";
+}
+'''

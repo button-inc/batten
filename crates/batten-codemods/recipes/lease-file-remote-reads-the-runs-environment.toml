@@ -1,0 +1,69 @@
+requires = "^1.22"
+summary = "A file remote is opened under the environment of the run whose forge fixture names it: the lease's `local` transport takes it, handed `&fixture.env()` by its outer callers (CLOUD-2904 AU30)"
+edition = "2024"
+roots = ["crates/batten-core/src/lease.rs"]
+steps = [
+  { primitive = "add-leading-argument", functions = [
+    "open",
+    "advertise_at",
+    "swap_at",
+    "fetch_object_at",
+    "local::advertise_at",
+    "local::swap_at",
+    "local::fetch_object_at",
+  ], param = "env: &batten_ambient::host::HostEnv", arg = "env", test_arg = "&batten_ambient::host::HostEnv::default().sealed()" },
+  { primitive = "respell-leading-argument", functions = [
+    "local::advertise_at",
+    "local::swap_at",
+    "local::fetch_object_at",
+  ], from = [
+    "env",
+  ], to = "&fixture.env()", within = [
+    "advertise",
+    "swap",
+    "fetch_object",
+  ] },
+  { primitive = "respell-leading-argument", functions = [
+    "crate::git::open_fresh",
+  ], from = [
+    "&batten_ambient::host::current().unwrap_or_default()",
+  ], to = "env", within = [
+    "open",
+  ] },
+]
+
+[[fixtures]]
+before = """
+mod local {
+    fn open(path: &Path) -> Repo {
+        crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), path)
+    }
+    pub(super) fn swap_at(path: &Path) -> Repo {
+        let note = "open(path)";
+        open(path)
+    }
+}
+pub fn swap(fixture: &crate::rest::Fixture, path: &Path) -> Repo {
+    local::swap_at(path)
+}
+fn elsewhere(path: &Path) -> Repo {
+    crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), path)
+}
+"""
+after = """
+mod local {
+    fn open(env: &batten_ambient::host::HostEnv, path: &Path) -> Repo {
+        crate::git::open_fresh(env, path)
+    }
+    pub(super) fn swap_at(env: &batten_ambient::host::HostEnv, path: &Path) -> Repo {
+        let note = "open(path)";
+        open(env, path)
+    }
+}
+pub fn swap(fixture: &crate::rest::Fixture, path: &Path) -> Repo {
+    local::swap_at(&fixture.env(), path)
+}
+fn elsewhere(path: &Path) -> Repo {
+    crate::git::open_fresh(&batten_ambient::host::current().unwrap_or_default(), path)
+}
+"""

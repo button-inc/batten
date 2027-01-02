@@ -1,0 +1,48 @@
+requires = "^1.24"
+summary = "A record case hands its own fixture repository and a run standing in it, never the process's directory (CLOUD-2904 task 58)"
+edition = "2024"
+roots = [
+  "crates/batten/src/record.rs",
+]
+steps = [
+  { primitive = "respell-expression", from = 'Path::new(".")', to = "&repo", within = [
+    "a_derived_reading_is_read_back_from_the_named_store",
+    "clearing_a_kind_judges_the_records_in_the_filesystem_it_is_handed",
+    "an_unknown_family_is_refused_before_any_config_is_read",
+    "every_declared_family_has_a_reading_and_no_other_does",
+    "the_crate_reach_reading_lists_each_members_reached_members_sorted",
+    "the_macos_link_reading_names_exactly_what_needs_an_sdk",
+    "a_turn_reading_refuses_a_keyless_row_and_a_zero_field",
+    "the_bats_corpus_is_printed_or_written_as_asked",
+    "a_named_authority_is_read_where_the_directory_holds_none",
+  ] },
+  { primitive = "respell-expression", from = "crate::run_cache::ParseCache::off()", to = "standing_in(&repo)", within = [
+    "an_unknown_family_is_refused_before_any_config_is_read",
+    "every_declared_family_has_a_reading_and_no_other_does",
+    "the_crate_reach_reading_lists_each_members_reached_members_sorted",
+    "the_macos_link_reading_names_exactly_what_needs_an_sdk",
+    "a_turn_reading_refuses_a_keyless_row_and_a_zero_field",
+    "the_bats_corpus_is_printed_or_written_as_asked",
+    "a_named_authority_is_read_where_the_directory_holds_none",
+  ] },
+]
+
+[[fixtures]]
+before = """
+fn a_turn_reading_refuses_a_keyless_row_and_a_zero_field() {
+    let note = "Path::new(\\".\\")"; // Path::new(".")
+    assert!(derive(&crate::run_cache::ParseCache::off(), Path::new(".")).is_err());
+}
+fn another() {
+    derive(&crate::run_cache::ParseCache::off(), Path::new("."));
+}
+"""
+after = """
+fn a_turn_reading_refuses_a_keyless_row_and_a_zero_field() {
+    let note = "Path::new(\\".\\")"; // Path::new(".")
+    assert!(derive(&standing_in(&repo), &repo).is_err());
+}
+fn another() {
+    derive(&crate::run_cache::ParseCache::off(), Path::new("."));
+}
+"""

@@ -53,9 +53,9 @@
 # COULD-NOT-LOOK IS A FINDING, not silence: either workflow absent from the read is
 # `release wire unread`, never a pass earned on the strength of the other one.
 #
-#MUTANT-SUITE crates/batten/tests/it/release_tracking.rs
-#MUTANT unpinned-sha-passes|s@^\tnot regex.match(data.batten.patterns\["action-sha-pin"\], call.ref)$@\tfalse@|a_sha_pin_without_its_version_comment_is_a_violation
-#MUTANT refresh-order-ignored|s@^\ti < first$@\ttrue@|a_tag_refresh_after_the_first_invocation_is_a_violation
+#MUTANT-SUITE policy:policy/release-tracking.rego
+#MUTANT unpinned-sha-passes|s@^\tnot regex.match(data.batten.patterns\["action-sha-pin"\], call.ref)$@\tfalse@|test_a_pinned_invocation_is_not_unpinned
+#MUTANT refresh-order-ignored|s@^\ti < first$@\ttrue@|test_a_pinned_invocation_is_not_unpinned
 
 # METADATA
 # description: |
@@ -83,12 +83,76 @@ raw(path) := input.tree.lines[path]
 # YAML's comment rule applied literally: `#` at line start or after whitespace.
 # A `#` inside a quoted scalar is stripped too, which loses a match and reports a
 # node MISSING — the loud direction.
-code(path) := [strip(line) | some line in raw(path)]
+code(path) := tables[path].code
+
+# EVERY PER-LINE READING OF A WORKFLOW, TAKEN ONCE (CLOUD-2904). A rule that
+# takes arguments is re-evaluated at every call, and the helpers below called
+# each other inside per-line comprehensions: one workflow cost 2.2M VM steps.
+# `tables` takes no argument, so the engine evaluates it once per query; each
+# helper reads its path's entry.
+tables := {path: table(lines) |
+	some path, _ in profiles
+	lines := input.tree.lines[path]
+}
+
+table(lines) := {
+	"code": code_lines,
+	"keys": keys,
+	"raw_keys": raw_keys,
+	"headers": heads,
+	"calls": invocations,
+} if {
+	code_lines := [strip(line) | some line in lines]
+
+	# `key_line` of every code line that has one, by index.
+	keys := {i: kl | some i, line in code_lines; kl := key_line(line)}
+
+	# The same over raw, non-comment lines: the step walk's view.
+	raw_keys := {i: kl | some i, line in lines; not comment_only(line); kl := key_line(line)}
+
+	# A job header: exactly two spaces, a bare key, nothing after the colon.
+	heads := {i: key | some i, kl in keys; [2, key, ""] = kl}
+
+	# A sequence item opens a step: `-` then whitespace, after any indent.
+	items := {i |
+		some i, line in lines
+		not comment_only(line)
+		some opener in ["- ", "-\t"]
+		startswith(trim_left(line, " \t"), opener)
+	}
+	bounds := {i | some i, _ in heads} | items
+	invocations := {call |
+		some u, line in lines
+		not comment_only(line)
+		some found in regex.find_all_string_submatch_n(data.batten.patterns["linear-release-uses"], line, 1)
+		start := max({b | some b in bounds; b <= u} | {-1})
+		stop := min({b | some b in bounds; b > u} | {count(lines)})
+		call := {
+			"line": u + 1,
+			"ref": trim_space(found[1]),
+			"job": job_in(heads, u),
+			"command": step_value_in(raw_keys, start, stop, "command"),
+			"version": step_value_in(raw_keys, start, stop, "version"),
+			"version_line": step_line_in(raw_keys, start, stop, u),
+		}
+	}
+}
+
+keys(path) := tables[path].keys
 
 # The comment match is anchored at `$`, so it is always the line's tail.
-strip(line) := substring(line, 0, count(line) - count(tail)) if {
+#
+# NO `else` IN THIS MODULE (#1276): regorus 0.15's bytecode drops an `else` after
+# a body that iterates nothing, so each fallback is its own definition, defined
+# exactly where the primary's body is not. A primary's value is never `false`,
+# so `not` reads only its undefinedness.
+stripped(line) := substring(line, 0, count(line) - count(tail)) if {
 	some tail in regex.find_n(data.batten.patterns["yaml-comment"], line, 1)
-} else := line
+}
+
+strip(line) := stripped(line)
+
+strip(line) := line if not stripped(line)
 
 indent(line) := count(line) - count(trim_left(line, " \t"))
 
@@ -99,68 +163,45 @@ key_line(line) := [indent(line), parts[2], trim_space(parts[3])] if {
 
 comment_only(line) if startswith(trim_left(line, " \t"), "#")
 
-# A job header: exactly two spaces, a bare key, nothing after the colon. Any such
-# key counts, as the program's walk counted it.
-headers(path) := {i: key |
-	some i, line in code(path)
-	[2, key, ""] = key_line(line)
-}
-
-# A sequence item opens a step: `-` then whitespace, after any indent.
-items(path) := {i |
-	some i, line in raw(path)
-	not comment_only(line)
-	some opener in ["- ", "-\t"]
-	startswith(trim_left(line, " \t"), opener)
-}
-
-boundaries(path) := {i | some i, _ in headers(path)} | items(path)
+headers(path) := tables[path].headers
 
 # --- the invocations, one per `uses:` of the action ---------------------------
 
-calls(path) := {call |
-	some u, line in raw(path)
-	not comment_only(line)
-	some found in regex.find_all_string_submatch_n(data.batten.patterns["linear-release-uses"], line, 1)
-	bounds := boundaries(path)
-	start := max({b | some b in bounds; b <= u} | {-1})
-	stop := min({b | some b in bounds; b > u} | {count(raw(path))})
-	call := {
-		"line": u + 1,
-		"ref": trim_space(found[1]),
-		"job": job_of(path, u),
-		"command": step_value(path, start, stop, "command"),
-		"version": step_value(path, start, stop, "version"),
-		"version_line": step_line(path, start, stop, u),
-	}
+calls(path) := tables[path].calls
+
+# The job a line sits in: the last header at or above it, or "".
+job_found(heads, u) := key if {
+	j := max({i | some i, _ in heads; i <= u})
+	key = heads[j]
 }
 
-job_of(path, u) := key if {
-	found := headers(path)
-	j := max({i | some i, _ in found; i <= u})
-	key := found[j]
-} else := ""
+job_in(heads, u) := job_found(heads, u)
 
-step_lines(path, start, stop, key) := {i |
-	some i, line in raw(path)
+job_in(heads, u) := "" if not job_found(heads, u)
+
+step_lines(raw_keys, start, stop, key) := {i |
+	some i, kl in raw_keys
 	i >= start
 	i < stop
-	not comment_only(line)
-	[_, key, _] = key_line(line)
+	[_, key, _] = kl
 }
 
 # The LAST such key in the step, as the program's walk overwrote.
-step_value(path, start, stop, key) := value if {
-	i := max(step_lines(path, start, stop, key))
-	[_, _, value] = key_line(raw(path)[i])
-} else := ""
-
-# The finding points at `version:`, or at the invocation when there is none.
-step_line(path, start, stop, _) := max(step_lines(path, start, stop, "version")) + 1 if {
-	count(step_lines(path, start, stop, "version")) > 0
+step_found(raw_keys, start, stop, key) := value if {
+	i := max(step_lines(raw_keys, start, stop, key))
+	[_, _, value] = raw_keys[i]
 }
 
-step_line(path, start, stop, u) := u + 1 if count(step_lines(path, start, stop, "version")) == 0
+step_value_in(raw_keys, start, stop, key) := step_found(raw_keys, start, stop, key)
+
+step_value_in(raw_keys, start, stop, key) := "" if not step_found(raw_keys, start, stop, key)
+
+# The finding points at `version:`, or at the invocation when there is none.
+step_line_in(raw_keys, start, stop, _) := max(step_lines(raw_keys, start, stop, "version")) + 1 if {
+	count(step_lines(raw_keys, start, stop, "version")) > 0
+}
+
+step_line_in(raw_keys, start, stop, u) := u + 1 if count(step_lines(raw_keys, start, stop, "version")) == 0
 
 # --- is the version bound? ------------------------------------------------------
 
@@ -171,15 +212,15 @@ bound(path, profile, version) if {
 }
 
 step_declared(path, name) if {
-	some line in code(path)
-	[_, "id", name] = key_line(line)
+	some kl in keys(path)
+	[_, "id", name] = kl
 }
 
 # Declared under `workflow_dispatch: inputs:`, at the level the FIRST key inside
 # `inputs:` sets. Walked rather than grepped: a bare `tag:` also matches a step's
 # `with: tag:`, and `required` is an input's own key one level deeper.
 input_declared(path, name) if {
-	lines := code(path)
+	lines = code(path)
 	some w, wd in lines
 	[wd_indent, "workflow_dispatch", ""] = key_line(wd)
 	wd_end := min({j | some j, l in lines; j > w; [n, _, _] = key_line(l); n <= wd_indent} | {count(lines)})
@@ -205,21 +246,25 @@ job_span(path, job) := [start, stop] if {
 }
 
 deep(path, job) if {
-	[start, stop] := job_span(path, job)
-	some i, line in code(path)
+	[start, stop] = job_span(path, job)
+	some i, kl in keys(path)
 	i > start
 	i < stop
-	[n, "fetch-depth", "0"] = key_line(line)
+	[n, "fetch-depth", "0"] = kl
 	n > 0
 }
 
 # The job's first checkout, or 0 — "the file, not a line in it": a job invoking the
 # action with no checkout at all is the same finding.
-checkout_line(path, job) := min(lines) + 1 if {
-	[start, stop] := job_span(path, job)
+checkout_found(path, job) := min(lines) + 1 if {
+	[start, stop] = job_span(path, job)
 	lines := {i | some i, line in code(path); i > start; i < stop; regex.match(data.batten.patterns["checkout-uses"], line)}
 	count(lines) > 0
-} else := 0
+}
+
+checkout_line(path, job) := checkout_found(path, job)
+
+checkout_line(path, job) := 0 if not checkout_found(path, job)
 
 # --- the release path's own shapes ----------------------------------------------
 
@@ -234,7 +279,7 @@ refreshed(path, job) if {
 		call.job == job
 		index := call.line - 1
 	})
-	[start, _] := job_span(path, job)
+	[start, _] = job_span(path, job)
 	some i, line in code(path)
 	i > start
 	i < first
@@ -360,19 +405,23 @@ any_line(path, pattern) if {
 	regex.match(pattern, line)
 }
 
-first_job(path) := call.job if {
+first_found(path) := call.job if {
 	lines := {call.line | some call in calls(path)}
 	some call in calls(path)
 	call.line == min(lines)
-} else := ""
+}
+
+first_job(path) := first_found(path)
+
+first_job(path) := "" if not first_found(path)
 
 # The FIRST `ref:` line bound to an input, read back out and required declared: an
 # undeclared name expands empty, which is checkout's default branch.
 ref_bound(path) if {
-	lines := code(path)
-	refs := {i | some i, l in lines; [n, "ref", _] = key_line(l); n > 0; dispatch_input(key_line(l)[2])}
+	lines = keys(path)
+	refs := {i | some i, l in lines; [n, "ref", _] = l; n > 0; dispatch_input(l[2])}
 	first := min(refs)
-	input_declared(path, dispatch_input(key_line(lines[first])[2]))
+	input_declared(path, dispatch_input(lines[first][2]))
 }
 
 dispatch_input(value) := m[2] if {
@@ -380,10 +429,10 @@ dispatch_input(value) := m[2] if {
 }
 
 range_based(path) if {
-	lines := code(path)
-	bases := {i | some i, l in lines; [n, "base_ref", _] = key_line(l); n > 0; step_output(key_line(l)[2])}
+	lines = keys(path)
+	bases := {i | some i, l in lines; [n, "base_ref", _] = l; n > 0; step_output(l[2])}
 	first := min(bases)
-	step_declared(path, step_output(key_line(lines[first])[2]))
+	step_declared(path, step_output(lines[first][2]))
 }
 
 step_output(value) := m[1] if {

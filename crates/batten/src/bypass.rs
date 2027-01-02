@@ -187,10 +187,10 @@ impl Operation {
 /// ([`crate::selfwrite`]'s precedent). Nothing else — no case folding, no path
 /// resolution, no shell parsing, because each of those would decide that two
 /// different operations are the same one.
-fn operation_of(name: &str, input: &serde_json::Value) -> Option<Operation> {
+fn operation_of(name: &str, input: &batten_facts::json::Value) -> Option<Operation> {
     let target = TARGET_FIELDS
         .iter()
-        .find_map(|field| input.get(field).and_then(serde_json::Value::as_str))?;
+        .find_map(|field| input.get(field).and_then(batten_facts::json::Value::as_str))?;
     Some(Operation {
         verb: name.to_owned(),
         target: target.trim().replace('\\', "/"),
@@ -200,11 +200,11 @@ fn operation_of(name: &str, input: &serde_json::Value) -> Option<Operation> {
 /// Does this call's input turn enforcement off?
 ///
 /// Exact membership over [`ENFORCEMENT_OFF_ARGS`] and an exact JSON `true`.
-fn disables_enforcement(input: &serde_json::Value) -> bool {
+fn disables_enforcement(input: &batten_facts::json::Value) -> bool {
     ENFORCEMENT_OFF_ARGS.iter().any(|arg| {
         input
             .get(arg)
-            .and_then(serde_json::Value::as_bool)
+            .and_then(batten_facts::json::Value::as_bool)
             .is_some_and(|disabled| disabled)
     })
 }
@@ -346,6 +346,7 @@ pub fn no_fix_reason() -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::hook::RecordShape;
     use crate::transcript::parse;
 
@@ -565,7 +566,7 @@ mod tests {
             denied("t1"),
             retry("t2", "SECRET-COMMAND")
         );
-        let rendered = serde_json::to_string(&scan_body(&body)[0]).expect("serialize");
+        let rendered = batten_facts::json::to_string(&scan_body(&body)[0]).expect("serialize");
         assert!(!rendered.contains("SECRET-COMMAND"), "{rendered}");
         assert!(!rendered.contains("Bash"), "{rendered}");
         assert!(rendered.contains("denied_line"), "{rendered}");

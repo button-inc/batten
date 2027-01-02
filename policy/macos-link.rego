@@ -38,10 +38,10 @@
 # transitive dep must be seen and a Linux-only one must not. A module reading an
 # unfiltered graph would answer a different question with the same words.
 #
-#MUTANT-SUITE crates/batten/tests/it/macos_link.rs
-#MUTANT links-key-passes|s@^\tstartswith(line, "links ")$@\tfalse@|a_package_declaring_a_native_links_key_is_caught_without_being_listed
-#MUTANT scanned-zero-passes|s@^\tnot any_scanned$@\tfalse@|a_walk_that_reached_nothing_is_could_not_look
-#MUTANT framework-crate-passes|s@^\tstartswith(line, "framework ")$@\tfalse@|rule_2_still_fires_through_the_reachability_walk
+#MUTANT-SUITE policy:policy/macos-link.rego
+#MUTANT links-key-passes|s@^\tstartswith(line, "links ")$@\tfalse@|test_a_links_key_is_refused_and_names_the_library
+#MUTANT scanned-zero-passes|s@^\tnot any_scanned$@\tfalse@|test_a_walk_that_reached_nothing_is_could_not_look
+#MUTANT framework-crate-passes|s@^\tstartswith(line, "framework ")$@\tfalse@|test_a_walk_that_reached_nothing_is_could_not_look
 
 # METADATA
 # description: |
@@ -75,8 +75,8 @@ violation contains {
 	startswith(line, "links ")
 	parts := split(trim_space(substring(line, count("links "), -1)), " ")
 	count(parts) == 2
-	name := parts[0]
-	library := parts[1]
+	name = parts[0]
+	library = parts[1]
 }
 
 # --- rule 2: the named set rule 1 cannot see ---------------------------------

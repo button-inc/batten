@@ -7,7 +7,7 @@
 #   from `input.tree.review` was never dispatched — the prompt has not been shown
 #   to run over this subject — and that is a comparison of two digests, which is
 #   a thing a gate may decide. What the agent CONCLUDED is not, and refusing on
-#   it would be a model verdict wearing an exit code (non-negotiable rule 3). The
+#   it would be a gated-model verdict wearing an exit code (non-negotiable rule 3). The
 #   fact is shaped so that cannot be written: `findings` are `{path, line,
 #   clause}` pointers with no field prose could occupy.
 #
@@ -180,7 +180,7 @@ test_an_untouched_subject_is_not_refused if {
 	}}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/review_dispatched.rs
-#MUTANT absence-unread|s@^\tnot input.tree.review\[id\]$@\tfalse@|an_absent_record_is_refused_over_the_engines_own_projection
-#MUTANT could-not-look-refused|s@^\tlooked$@\ttrue@|a_missing_runner_is_could_not_look_and_never_a_refusal
-#MUTANT untouched-subject-priced|s@^\tcount(changed) > 0$@\ttrue@|a_branch_that_did_not_touch_the_subject_owes_no_review
+#MUTANT-SUITE policy:policy/review-dispatched.rego
+#MUTANT absence-unread|s@^\tnot input.tree.review\[id\]$@\tfalse@|test_an_undispatched_review_is_refused
+#MUTANT could-not-look-refused|s@^\tlooked$@\ttrue@|test_could_not_look_does_not_fault
+#MUTANT untouched-subject-priced|s@^\tcount(changed) > 0$@\ttrue@|test_a_dispatched_review_is_clean

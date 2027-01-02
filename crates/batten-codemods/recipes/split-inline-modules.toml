@@ -1,0 +1,7 @@
+requires = "^1.2"
+summary = "a module file that is nothing but inline modules becomes one file per module, paths unchanged (CLOUD-2793)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/"]
+steps = []
+tree = [{ primitive = "split-inline-modules" }]
